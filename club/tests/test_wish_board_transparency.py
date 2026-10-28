@@ -194,8 +194,9 @@ def test_empty_request_is_not_a_gift():
 
 def test_howto_names_every_step():
     t = wb.THIRD_PARTY_GIFT_HOWTO_HTML
-    assert "/payment" in t
-    assert "Подарить подписку" in t
+    # Путь начинается с кнопки под сообщением, а не с поиска по меню:
+    # без кнопки до покупки кода не доходил никто (просьба №60).
+    assert wb.BTN_BUY_GIFT_CODE in t
     assert "Уточнить детали" in t
     assert "Помощь оказана" in t
     # предупреждение про одноразовость ссылки
@@ -248,3 +249,12 @@ def test_empty_pool_offers_angel():
 def test_empty_pool_is_not_a_dead_end():
     html = wb.pool_empty_html()
     assert "загляните позже" not in html.lower()
+
+
+def test_buy_gift_code_button_exists():
+    """Кнопка должна вести прямо в покупку кода, а не в поиск по меню."""
+    assert wb.BTN_BUY_GIFT_CODE
+    t = wb.THIRD_PARTY_GIFT_HOWTO_HTML
+    assert wb.BTN_BUY_GIFT_CODE in t
+    # строчки «откройте /payment и найдите» больше нет
+    assert "Откройте /payment" not in t

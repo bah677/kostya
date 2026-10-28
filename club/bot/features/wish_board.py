@@ -1103,6 +1103,23 @@ class WishBoardFeature(BaseFeature):
                     ]
                 )
             else:
+                # Просьба «подарите участие моей подруге»: кнопки «Подарить
+                # продление» тут нет и быть не может — бот не знает получателя.
+                # Но путь есть, через подарочный код, и без кнопки человек до
+                # него не доходил: №60 за пять дней прошла трёх дарителей,
+                # девять откликов, ни одной оплаты — проситель отменил её сам.
+                # Ставим кнопку прямо в покупку кода, а не строчку «откройте
+                # /payment и выберите…».
+                if wb_txt.looks_like_third_party_gift(wish):
+                    rows.append(
+                        [
+                            callback_button(
+                                wb_txt.BTN_BUY_GIFT_CODE,
+                                CB_GIFT_PAY,
+                                style="success",
+                            )
+                        ]
+                    )
                 rows.append(
                     [
                         InlineKeyboardButton(
