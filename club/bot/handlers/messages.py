@@ -18,6 +18,7 @@ from bot.logging.message_copier import MessageCopier
 from bot.logging.interaction_logger import InteractionLogger
 from bot.states import (
     AngelPoolStates,
+    BibleFinanceStates,
     GiftApplicationStates,
     LegalConsentStates,
     MemberGiftExtensionStates,
@@ -112,6 +113,18 @@ async def route_message_to_feature(
             sgf = feature_manager.get("speargun_fund")
             if sgf:
                 await sgf.handle_custom_amount(message, state, text)
+            return
+
+        elif current_state in (
+            BibleFinanceStates.waiting_q1.state,
+            BibleFinanceStates.waiting_q2.state,
+        ):
+            try:
+                bf = feature_manager.get("bible_finance")
+            except KeyError:
+                bf = None
+            if bf:
+                await bf.handle_message(message, state, text)
             return
 
         elif current_state in (

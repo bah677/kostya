@@ -166,7 +166,9 @@ class OnboardingFeature(BaseFeature):
                 bible_finance = self.feature_manager.get("bible_finance")
             except KeyError:
                 bible_finance = None
-            if bible_finance and await bible_finance.try_open_from_start(message, param):
+            if bible_finance and await bible_finance.try_open_from_start(
+                message, param, state=state
+            ):
                 if is_new_user:
                     followup = self.feature_manager.get("followup")
                     if followup:

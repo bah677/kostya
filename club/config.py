@@ -249,6 +249,9 @@ class Config:
     GIFT_ALLOW_ADMIN_APPLY: bool = True
     #: guid промо «Возвращение: месяц −30%» (создаётся миграцией / админом).
     GIFT_RETURN_PROMO_GUID: str = "giftreturn30"
+    #: guid промо для ветки «доступ был и закончился» в воронке плана о финансах.
+    #: Пока пусто — ветка работает по обычным ценам, без скидки (ФИН-3).
+    FINPLAN_RETURN_PROMO_GUID: str = ""
     #: Топик админ-группы для алертов подарочной волны (`message_thread_id`).
     #: Ссылка вида t.me/c/<chat>/8273/… → topic id = 8273.
     GIFT_CAMPAIGN_ADMIN_TOPIC_ID: int = 8273
@@ -826,6 +829,9 @@ def load_config() -> Config:
         GIFT_ALLOW_ADMIN_APPLY=_env_bool("GIFT_ALLOW_ADMIN_APPLY", True),
         GIFT_RETURN_PROMO_GUID=(
             os.getenv("GIFT_RETURN_PROMO_GUID") or "giftreturn30"
+        ).strip().lower(),
+        FINPLAN_RETURN_PROMO_GUID=(
+            os.getenv("FINPLAN_RETURN_PROMO_GUID") or ""
         ).strip().lower(),
         GIFT_CAMPAIGN_ADMIN_TOPIC_ID=_safe_int_env(
             "GIFT_CAMPAIGN_ADMIN_TOPIC_ID", 8273, min_v=0, max_v=10_000_000

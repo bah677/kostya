@@ -66,3 +66,9 @@ class GiftApplicationStates(StatesGroup):
     waiting_q2 = State()
     waiting_q3 = State()
     waiting_rules = State()
+
+
+class BibleFinanceStates(StatesGroup):
+    """Два вопроса после выдачи плана чтения о финансах (ФИН-4)."""
+    waiting_q1 = State()
+    waiting_q2 = State()
