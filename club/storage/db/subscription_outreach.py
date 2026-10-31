@@ -49,6 +49,37 @@ class SubscriptionOutreachMixin:
             )
             return False
 
+    async def release_subscription_outreach(
+        self,
+        user_id: int,
+        outreach_slug: str,
+        sent_on_date: date,
+    ) -> None:
+        """Слот сгорел без отправки (черновик отвергнут) — можно попробовать позже в тот же день."""
+        slug = (outreach_slug or "").strip()
+        if not slug:
+            return
+        try:
+            async with self.get_connection() as conn:
+                await conn.execute(
+                    """
+                    DELETE FROM subscription_outreach_sent
+                    WHERE user_id = $1
+                      AND outreach_slug = $2
+                      AND sent_on_date = $3
+                    """,
+                    user_id,
+                    slug,
+                    sent_on_date,
+                )
+        except Exception as e:
+            logger.error(
+                "release_subscription_outreach uid=%s slug=%s: %s",
+                user_id,
+                slug,
+                e,
+            )
+
     async def has_subscription_outreach_since(
         self,
         user_id: int,

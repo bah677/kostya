@@ -72,6 +72,78 @@ class ClubScheduleMixin:
             logger.error("insert_club_schedule_event: %s", e)
             return None
 
+    async def update_club_schedule_event(
+        self,
+        event_id: int,
+        *,
+        starts_at: datetime,
+        title: str,
+        content_type: str = "other",
+        ends_at: Optional[datetime] = None,
+        source: str = "group_message",
+        source_message_id: Optional[int] = None,
+        source_chat_id: Optional[int] = None,
+        source_admin_id: Optional[int] = None,
+        group_message_link: Optional[str] = None,
+        raw_text: Optional[str] = None,
+        confidence: float = 1.0,
+    ) -> Optional[Dict[str, Any]]:
+        """Перенос и правка без новой строки: id и series_id сохраняются."""
+        try:
+            async with self.get_connection() as conn:
+                row = await conn.fetchrow(
+                    """
+                    UPDATE club_schedule_events
+                    SET starts_at = $2,
+                        ends_at = $3,
+                        title = $4,
+                        content_type = $5,
+                        source = $6,
+                        source_message_id = COALESCE($7, source_message_id),
+                        source_chat_id = COALESCE($8, source_chat_id),
+                        source_admin_id = COALESCE($9, source_admin_id),
+                        group_message_link = COALESCE($10, group_message_link),
+                        raw_text = COALESCE($11, raw_text),
+                        confidence = $12,
+                        updated_at = NOW()
+                    WHERE id = $1
+                      AND NOT is_cancelled
+                    RETURNING *
+                    """,
+                    event_id,
+                    starts_at,
+                    ends_at,
+                    (title or "").strip()[:500],
+                    (content_type or "other").strip()[:32],
+                    (source or "group_message").strip()[:16],
+                    source_message_id,
+                    source_chat_id,
+                    source_admin_id,
+                    group_message_link,
+                    raw_text,
+                    float(confidence),
+                )
+                return dict(row) if row else None
+        except Exception as e:
+            logger.error("update_club_schedule_event: %s", e)
+            return None
+
+    async def cancel_club_schedule_event(self, event_id: int) -> bool:
+        try:
+            async with self.get_connection() as conn:
+                result = await conn.execute(
+                    """
+                    UPDATE club_schedule_events
+                    SET is_cancelled = TRUE, updated_at = NOW()
+                    WHERE id = $1 AND NOT is_cancelled
+                    """,
+                    event_id,
+                )
+                return bool(result and result.split()[-1] != "0")
+        except Exception as e:
+            logger.error("cancel_club_schedule_event: %s", e)
+            return False
+
     async def cancel_club_schedule_near(
         self,
         *,
@@ -192,6 +264,34 @@ class ClubScheduleMixin:
             logger.error("has_schedule_instance_on_day: %s", e)
             return True
 
+    async def has_cancelled_series_instance_on_day(
+        self,
+        *,
+        series_id: int,
+        day_start: datetime,
+        day_end: datetime,
+    ) -> bool:
+        """День уже снимали вручную — утренний разворот не возвращает слот."""
+        try:
+            async with self.get_connection() as conn:
+                row = await conn.fetchrow(
+                    """
+                    SELECT 1 FROM club_schedule_events
+                    WHERE series_id = $1
+                      AND starts_at >= $2 AND starts_at < $3
+                      AND is_cancelled
+                      AND recurrence = 'none'
+                    LIMIT 1
+                    """,
+                    series_id,
+                    day_start,
+                    day_end,
+                )
+                return row is not None
+        except Exception as e:
+            logger.error("has_cancelled_series_instance_on_day: %s", e)
+            return False
+
     async def list_recent_club_schedule_raw(
         self, *, limit: int = 20
     ) -> List[Dict[str, Any]]:
@@ -292,24 +392,131 @@ class ClubScheduleMixin:
             return []
 
     async def try_claim_air_send(
-        self, *, event_id: int, user_id: int, kind: str
+        self,
+        *,
+        event_id: int,
+        user_id: int,
+        kind: str,
+        announced_starts_at: Optional[datetime] = None,
+    ) -> bool:
+        revision_kinds = ("correction", "cancel_notice")
+        try:
+            async with self.get_connection() as conn:
+                if kind in revision_kinds:
+                    if announced_starts_at is None:
+                        logger.error(
+                            "try_claim_air_send: %s without announced_starts_at",
+                            kind,
+                        )
+                        return False
+                    row = await conn.fetchrow(
+                        """
+                        INSERT INTO air_invite_sends (
+                            event_id, user_id, kind, announced_starts_at
+                        )
+                        VALUES ($1, $2, $3, $4)
+                        ON CONFLICT (event_id, user_id, kind, announced_starts_at)
+                        WHERE kind IN ('correction', 'cancel_notice')
+                        DO NOTHING
+                        RETURNING id
+                        """,
+                        event_id,
+                        user_id,
+                        kind,
+                        announced_starts_at,
+                    )
+                else:
+                    row = await conn.fetchrow(
+                        """
+                        INSERT INTO air_invite_sends (
+                            event_id, user_id, kind, announced_starts_at
+                        )
+                        VALUES ($1, $2, $3, $4)
+                        ON CONFLICT (event_id, user_id, kind)
+                        WHERE kind IN ('invite', 'reminder', 'recording')
+                        DO NOTHING
+                        RETURNING id
+                        """,
+                        event_id,
+                        user_id,
+                        kind,
+                        announced_starts_at,
+                    )
+                return row is not None
+        except Exception as e:
+            logger.error("try_claim_air_send: %s", e)
+            return False
+
+    async def list_air_invites_out_of_date(
+        self, *, now: datetime
+    ) -> List[Dict[str, Any]]:
+        """Приглашения, после которых событие перенесли или сняли."""
+        try:
+            async with self.get_connection() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT e.id AS event_id,
+                           e.title,
+                           e.starts_at,
+                           e.is_cancelled,
+                           e.content_type,
+                           s.user_id,
+                           s.announced_starts_at AS told_starts_at
+                    FROM air_invite_sends s
+                    JOIN club_schedule_events e ON e.id = s.event_id
+                    WHERE s.kind = 'invite'
+                      AND s.announced_starts_at IS NOT NULL
+                      AND (e.is_cancelled OR e.starts_at <> s.announced_starts_at)
+                      AND e.starts_at > $1
+                      AND NOT EXISTS (
+                        SELECT 1 FROM air_invite_sends c
+                        WHERE c.event_id = s.event_id
+                          AND c.user_id = s.user_id
+                          AND (
+                            (
+                              NOT e.is_cancelled
+                              AND c.kind = 'correction'
+                              AND c.announced_starts_at = e.starts_at
+                            )
+                            OR (e.is_cancelled AND c.kind = 'cancel_notice')
+                            OR (e.is_cancelled AND c.kind = 'correction')
+                          )
+                      )
+                    ORDER BY e.starts_at ASC
+                    LIMIT 400
+                    """,
+                    now - timedelta(hours=12),
+                )
+                return [dict(r) for r in rows]
+        except Exception as e:
+            logger.error("list_air_invites_out_of_date: %s", e)
+            return []
+
+    async def user_has_recent_air_revision(
+        self,
+        *,
+        event_id: int,
+        user_id: int,
+        since: datetime,
     ) -> bool:
         try:
             async with self.get_connection() as conn:
                 row = await conn.fetchrow(
                     """
-                    INSERT INTO air_invite_sends (event_id, user_id, kind)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (event_id, user_id, kind) DO NOTHING
-                    RETURNING id
+                    SELECT 1 FROM air_invite_sends
+                    WHERE event_id = $1
+                      AND user_id = $2
+                      AND kind IN ('correction', 'cancel_notice')
+                      AND sent_at >= $3
+                    LIMIT 1
                     """,
                     event_id,
                     user_id,
-                    kind,
+                    since,
                 )
                 return row is not None
         except Exception as e:
-            logger.error("try_claim_air_send: %s", e)
+            logger.error("user_has_recent_air_revision: %s", e)
             return False
 
     async def user_got_air_invite_today(self, user_id: int, *, day: date) -> bool:

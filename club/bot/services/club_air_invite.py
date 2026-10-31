@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from aiogram.enums import ParseMode
 
 from bot.services.club_engagement_policy import decide_club_outreach
+from bot.services.club_schedule_match import aware_msk, titles_similar
 from bot.texts import ru_club_schedule as sch_txt
 from config import config
 from storage.db.club_schedule import INVITEABLE_CONTENT_TYPES
@@ -27,9 +28,36 @@ _REMIND_MINUTES_MAX = 70.0
 
 
 def _aware(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=MSK)
-    return dt.astimezone(MSK)
+    return aware_msk(dt)
+
+
+def _when_label(dt: datetime) -> str:
+    return _aware(dt).strftime("%d.%m.%Y в %H:%M")
+
+
+def _same_clock(a: datetime, b: datetime) -> bool:
+    aa = _aware(a).replace(second=0, microsecond=0)
+    bb = _aware(b).replace(second=0, microsecond=0)
+    return aa == bb
+
+
+def format_air_moved_html(row: Dict[str, Any], new_starts: datetime) -> str:
+    title = html.escape((row.get("title") or "Встреча").strip())
+    old = row.get("told_starts_at") or row.get("starts_at")
+    return sch_txt.AIR_SCHEDULE_MOVED.format(
+        title=title,
+        old_when=_when_label(old),
+        new_when=_when_label(new_starts),
+    )
+
+
+def format_air_cancelled_html(row: Dict[str, Any]) -> str:
+    title = html.escape((row.get("title") or "Встреча").strip())
+    old = row.get("told_starts_at") or row.get("starts_at")
+    return sch_txt.AIR_SCHEDULE_CANCELLED.format(
+        title=title,
+        old_when=_when_label(old),
+    )
 
 
 def format_air_invite_html(event: Dict[str, Any]) -> str:
@@ -111,6 +139,121 @@ async def _maybe_complete_first_week_step4(user_storage, user_id: int) -> None:
         logger.warning("first_week step4 via air uid=%s: %s", user_id, e)
 
 
+async def _successor_for_cancelled(user_storage, row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    starts = _aware(row["starts_at"])
+    day_start = starts.replace(hour=0, minute=0, second=0, microsecond=0)
+    events = await user_storage.list_club_schedule_events(
+        from_at=day_start,
+        to_at=day_start + timedelta(days=1),
+        content_types=[row.get("content_type") or "other"],
+        limit=20,
+    )
+    told = _aware(row["told_starts_at"]) if row.get("told_starts_at") else starts
+    best: Optional[Dict[str, Any]] = None
+    best_gap: Optional[float] = None
+    for ev in events:
+        if int(ev["id"]) == int(row["event_id"]):
+            continue
+        gap = abs((_aware(ev["starts_at"]) - told).total_seconds())
+        similar = titles_similar(
+            str(ev.get("title") or ""), str(row.get("title") or "")
+        )
+        if not similar and gap > 5 * 3600:
+            continue
+        if best is None or (best_gap is not None and gap < best_gap):
+            best = ev
+            best_gap = gap
+    return best
+
+
+async def run_schedule_revision_notices(user_storage, bot) -> Dict[str, int]:
+    """Если после приглашения время сменили или встречу сняли — поправить тех, кому уже написали."""
+    now = datetime.now(MSK)
+    rows = await user_storage.list_air_invites_out_of_date(now=now)
+    sent = skipped = failed = 0
+    for row in rows:
+        uid = int(row["user_id"])
+        event_id = int(row["event_id"])
+        successor = None
+        if row.get("is_cancelled"):
+            successor = await _successor_for_cancelled(user_storage, row)
+        if row.get("is_cancelled") and successor is None:
+            kind = "cancel_notice"
+            announced = _aware(row["starts_at"])
+            body = format_air_cancelled_html(row)
+            new_event_id = None
+            quiet = False
+        else:
+            kind = "correction"
+            new_starts = successor["starts_at"] if successor else row["starts_at"]
+            announced = _aware(new_starts)
+            body = format_air_moved_html(row, new_starts)
+            new_event_id = int(successor["id"]) if successor else None
+            told = row.get("told_starts_at") or row.get("starts_at")
+            quiet = _same_clock(told, new_starts)
+        if not await user_storage.try_claim_air_send(
+            event_id=event_id,
+            user_id=uid,
+            kind=kind,
+            announced_starts_at=announced,
+        ):
+            skipped += 1
+            continue
+        if quiet:
+            if new_event_id is not None:
+                await user_storage.try_claim_air_send(
+                    event_id=new_event_id,
+                    user_id=uid,
+                    kind="invite",
+                    announced_starts_at=announced,
+                )
+            skipped += 1
+            continue
+        try:
+            await bot.send_message(
+                uid, body, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            )
+            sent += 1
+            if new_event_id is not None:
+                await user_storage.try_claim_air_send(
+                    event_id=new_event_id,
+                    user_id=uid,
+                    kind="invite",
+                    announced_starts_at=announced,
+                )
+            await user_storage.log_interaction(
+                user_id=uid,
+                event_category="air",
+                event_type="air_schedule_revised",
+                data={
+                    "event_id": event_id,
+                    "kind": kind,
+                    "successor_id": new_event_id,
+                },
+                source="air_invite",
+                outcome="success",
+            )
+        except Exception as e:
+            failed += 1
+            logger.warning("air revision uid=%s event=%s: %s", uid, event_id, e)
+    if sent or failed:
+        logger.info("air revisions sent=%s skip=%s fail=%s", sent, skipped, failed)
+    return {"sent": sent, "skipped": skipped, "failed": failed}
+
+
+async def _refresh_schedule_before_air(user_storage, bot) -> None:
+    from bot.services.club_schedule_service import collapse_duplicate_schedule_events
+
+    try:
+        await collapse_duplicate_schedule_events(user_storage)
+    except Exception as e:
+        logger.warning("schedule collapse before air: %s", e)
+    try:
+        await run_schedule_revision_notices(user_storage, bot)
+    except Exception as e:
+        logger.warning("schedule revision notices: %s", e)
+
+
 async def run_air_invite_batch(
     user_storage,
     bot,
@@ -121,6 +264,7 @@ async def run_air_invite_batch(
     if not getattr(config, "CLUB_AIR_INVITE_ENABLED", True):
         return {"sent": 0, "skipped": 0, "failed": 0}
 
+    await _refresh_schedule_before_air(user_storage, bot)
     event = await pick_invite_event_today(user_storage)
     if not event:
         return {"sent": 0, "skipped": 0, "failed": 0, "no_event": 1}
@@ -155,7 +299,10 @@ async def run_air_invite_batch(
             continue
 
         if not await user_storage.try_claim_air_send(
-            event_id=event_id, user_id=uid, kind="invite"
+            event_id=event_id,
+            user_id=uid,
+            kind="invite",
+            announced_starts_at=_aware(event["starts_at"]),
         ):
             skipped += 1
             continue
@@ -199,6 +346,7 @@ async def run_air_reminder_batch(
     if not getattr(config, "CLUB_AIR_INVITE_ENABLED", True):
         return {"sent": 0, "skipped": 0, "failed": 0}
 
+    await _refresh_schedule_before_air(user_storage, bot)
     events = await pick_reminder_events(user_storage)
     total = {"sent": 0, "skipped": 0, "failed": 0}
     if not events:
@@ -220,7 +368,13 @@ async def run_air_reminder_batch(
             ):
                 invitees.append(uid)
 
+    revision_since = datetime.now(MSK) - timedelta(minutes=10)
     for uid in invitees:
+        if await user_storage.user_has_recent_air_revision(
+            event_id=event_id, user_id=uid, since=revision_since
+        ):
+            total["skipped"] += 1
+            continue
         decision = await decide_club_outreach(
             user_storage, uid, kind="air_reminder", api_key=api_key
         )
@@ -228,7 +382,10 @@ async def run_air_reminder_batch(
             total["skipped"] += 1
             continue
         if not await user_storage.try_claim_air_send(
-            event_id=event_id, user_id=uid, kind="reminder"
+            event_id=event_id,
+            user_id=uid,
+            kind="reminder",
+            announced_starts_at=_aware(event["starts_at"]),
         ):
             total["skipped"] += 1
             continue

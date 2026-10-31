@@ -55,14 +55,19 @@ async def expand_recurrence_templates(user_storage) -> int:
                 series_id=series_id, day_start=day_start, day_end=day_end
             ):
                 continue
+            # День уже отменяли или переносили — не возвращать старый час.
+            if await user_storage.has_cancelled_series_instance_on_day(
+                series_id=series_id, day_start=day_start, day_end=day_end
+            ):
+                continue
 
-            # одноразовое исключение в тот же слот ±90 мин — не плодим дубль
             slot = day_start.replace(
                 hour=starts.hour, minute=starts.minute, second=0, microsecond=0
             )
             near = await user_storage.list_club_schedule_events(
-                from_at=slot - timedelta(minutes=90),
-                to_at=slot + timedelta(minutes=90),
+                from_at=slot - timedelta(hours=3),
+                to_at=slot + timedelta(hours=3),
+                content_types=[tpl.get("content_type") or "other"],
                 limit=5,
             )
             if near:

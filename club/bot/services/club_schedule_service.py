@@ -15,6 +15,11 @@ from bot.services.club_schedule_extractor import (
     text_looks_like_schedule,
     schedule_topic_input_eligible,
 )
+from bot.services.club_schedule_match import (
+    aware_msk,
+    duplicate_cancel_plan,
+    pick_supersede_target,
+)
 from bot.texts import ru_club_schedule as sch_txt
 from config import config
 
@@ -55,6 +60,20 @@ def _type_label(content_type: str) -> str:
     return sch_txt.CONTENT_TYPE_LABEL.get(content_type or "other", "событие")
 
 
+def _msk_day_bounds(dt: datetime) -> tuple:
+    start = aware_msk(dt).replace(hour=0, minute=0, second=0, microsecond=0)
+    return start, start + timedelta(days=1)
+
+
+async def _load_day_events(user_storage, starts_at: datetime) -> List[Dict[str, Any]]:
+    day_start, day_end = _msk_day_bounds(starts_at)
+    return await user_storage.list_club_schedule_events(
+        from_at=day_start,
+        to_at=day_end,
+        limit=40,
+    )
+
+
 async def apply_extracted_events(
     user_storage,
     events: List[ExtractedScheduleEvent],
@@ -69,17 +88,72 @@ async def apply_extracted_events(
 ) -> ScheduleApplyResult:
     ids: List[int] = []
     lines: List[str] = []
+    # Сначала снятия, потом переносы — иначе «отмени 19:00 и поставь 21:00»
+    # успевает отменить уже переписанную строку.
+    cancels = [ev for ev in events if ev.action == "cancel" or ev.is_cancelled]
+    upserts = [ev for ev in events if not (ev.action == "cancel" or ev.is_cancelled)]
 
-    for ev in events:
-        if ev.action == "cancel" or ev.is_cancelled:
-            n = await user_storage.cancel_club_schedule_near(
+    for ev in cancels:
+        n = await user_storage.cancel_club_schedule_near(
+            starts_at=ev.starts_at,
+            title_hint=ev.title,
+        )
+        lines.append(
+            f"отмена: {_fmt_dt_msk(ev.starts_at)} — {ev.title} ({n} записей)"
+        )
+
+    for ev in upserts:
+        rec = getattr(ev, "recurrence", None) or "none"
+        existing = await _load_day_events(user_storage, ev.starts_at)
+        target = None
+        if rec == "none":
+            target = pick_supersede_target(
+                existing,
                 starts_at=ev.starts_at,
-                title_hint=ev.title,
+                title=ev.title,
+                content_type=ev.content_type,
             )
-            lines.append(
-                f"отмена: {_fmt_dt_msk(ev.starts_at)} — {ev.title} ({n} записей)"
+        if target:
+            old_starts = target.get("starts_at")
+            updated = await user_storage.update_club_schedule_event(
+                int(target["id"]),
+                starts_at=ev.starts_at,
+                ends_at=ev.ends_at,
+                title=ev.title,
+                content_type=ev.content_type,
+                source=source,
+                source_message_id=source_message_id,
+                source_chat_id=source_chat_id,
+                source_admin_id=source_admin_id,
+                group_message_link=group_message_link,
+                raw_text=raw_text,
+                confidence=confidence,
             )
-            continue
+            if not updated:
+                target = None
+            else:
+                eid = int(updated["id"])
+                ids.append(eid)
+                lines.append(
+                    f"обновлено: {_fmt_dt_msk(old_starts)} → "
+                    f"{_fmt_dt_msk(ev.starts_at)} — "
+                    f"{_type_label(ev.content_type)}: {ev.title}"
+                )
+                await user_storage.log_interaction(
+                    user_id=int(source_admin_id or 0) or 1,
+                    event_category="schedule",
+                    event_type="schedule_event_updated",
+                    data={
+                        "event_id": eid,
+                        "source": source,
+                        "confidence": confidence,
+                        "old_starts_at": _fmt_dt_msk(old_starts),
+                        "new_starts_at": _fmt_dt_msk(ev.starts_at),
+                    },
+                    source="schedule_extract",
+                    outcome="success",
+                )
+                continue
 
         eid = await user_storage.insert_club_schedule_event(
             starts_at=ev.starts_at,
@@ -93,12 +167,11 @@ async def apply_extracted_events(
             group_message_link=group_message_link,
             raw_text=raw_text,
             confidence=confidence,
-            recurrence=getattr(ev, "recurrence", None) or "none",
+            recurrence=rec,
             recurrence_dow=getattr(ev, "recurrence_dow", None),
         )
         if eid:
             ids.append(eid)
-            rec = getattr(ev, "recurrence", "none") or "none"
             rec_s = f" [{rec}]" if rec != "none" else ""
             lines.append(
                 f"{_fmt_dt_msk(ev.starts_at)} — {_type_label(ev.content_type)}: "
@@ -143,7 +216,9 @@ def build_schedule_prompt_addon(events: List[Dict[str, Any]]) -> str:
         return (
             "=== РАСПИСАНИЕ КЛУБА (МСК, из БД) ===\n"
             "(на ближайшие дни событий в базе нет — не называй конкретное время эфиров; "
-            "скажи следить за группой или уточнить у /support)"
+            "история переписки и прошлые напоминания тоже не источник времени; "
+            "скажи следить за группой или уточнить у /support)\n"
+            "=== КОНЕЦ РАСПИСАНИЯ ==="
         )
 
     lines = [
@@ -175,9 +250,47 @@ def build_schedule_prompt_addon(events: List[Dict[str, Any]]) -> str:
             f"{ev.get('title', '')}{link_part}"
         )
     lines.append(
-        "Не придумывай другие даты и эфиры — только строки выше."
+        "Это единственный источник дат и времени. "
+        "История переписки, прошлые напоминания и фрагменты базы знаний "
+        "могут быть старее: если там другой час — назови час только отсюда."
     )
+    lines.append(
+        "Если раньше сам называл другое время — коротко поправь: "
+        "расписание обновили, теперь так. Не подтверждай час, которого нет в списке."
+    )
+    lines.append("=== КОНЕЦ РАСПИСАНИЯ ===")
     return "\n".join(lines)
+
+
+async def collapse_duplicate_schedule_events(user_storage) -> int:
+    """Снимает старые дубли одного слота, чтобы напоминания видели последний перенос."""
+    now = datetime.now(MSK)
+    events = await user_storage.list_club_schedule_events(
+        from_at=now - timedelta(days=1),
+        to_at=now + timedelta(days=14),
+        limit=200,
+    )
+    plan = duplicate_cancel_plan(events)
+    cancelled = 0
+    for loser, keeper in plan:
+        if await user_storage.cancel_club_schedule_event(int(loser["id"])):
+            cancelled += 1
+            await user_storage.log_interaction(
+                user_id=0,
+                event_category="schedule",
+                event_type="schedule_duplicate_collapsed",
+                data={
+                    "cancelled_id": int(loser["id"]),
+                    "kept_id": int(keeper["id"]),
+                    "cancelled_starts_at": _fmt_dt_msk(loser.get("starts_at")),
+                    "kept_starts_at": _fmt_dt_msk(keeper.get("starts_at")),
+                },
+                source="schedule_extract",
+                outcome="success",
+            )
+    if cancelled:
+        logger.info("schedule duplicates collapsed: %s", cancelled)
+    return cancelled
 
 
 async def fetch_schedule_for_prompt(user_storage, *, days: int = 7) -> str:

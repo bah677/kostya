@@ -25,6 +25,11 @@ CHAT_MODEL = "deepseek-v4-flash"
 
 _TME_LINK_RE = re.compile(r"https://t\.me/[^\s\]<>\")']+", re.IGNORECASE)
 _BARE_TME_RE = re.compile(r"(?<![/\w])t\.me/[^\s\]<>\")']+", re.IGNORECASE)
+_CLOCK_RE = re.compile(r"(?<!\d)(\d{1,2}):(\d{2})(?!\d)")
+_EVENT_WORD_RE = re.compile(
+    r"эфир|молитв|расписан|покаян|подкаст|вопрос[- ]?ответ|встреч",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -68,6 +73,49 @@ def _parse_verifier_json(raw: str) -> VerifierResult:
     if not ok and severity not in ("block", "minor"):
         severity = "block"
     return VerifierResult(ok=ok, issues=issues, severity=severity)
+
+
+def _clock_pairs(text: str) -> set:
+    found = set()
+    for hour_s, minute_s in _CLOCK_RE.findall(text or ""):
+        hour, minute = int(hour_s), int(minute_s)
+        if 0 <= hour <= 23 and 0 <= minute <= 59:
+            found.add((hour, minute))
+    return found
+
+
+def schedule_clock_conflict(
+    draft: str, verification_context: str
+) -> Optional[VerifierResult]:
+    """Час встречи в ответе должен быть в актуальном блоке расписания, не в истории."""
+    context = verification_context or ""
+    marker = "РАСПИСАНИЕ КЛУБА"
+    if marker not in context:
+        return None
+    if not _EVENT_WORD_RE.search(draft or ""):
+        return None
+    section = context.split(marker, 1)[1]
+    end = section.find("КОНЕЦ РАСПИСАНИЯ")
+    if end < 0:
+        end = section.find("\n===")
+    if end >= 0:
+        section = section[:end]
+    allowed = _clock_pairs(section)
+    unknown = []
+    for hour, minute in sorted(_clock_pairs(draft)):
+        if (hour, minute) not in allowed:
+            unknown.append(f"{hour:02d}:{minute:02d}")
+    if not unknown:
+        return None
+    listed = ", ".join(unknown)
+    return VerifierResult(
+        ok=False,
+        issues=[
+            f"время {listed} нет в блоке «РАСПИСАНИЕ КЛУБА» — "
+            "назови только час оттуда или не называй час"
+        ],
+        severity="block",
+    )
 
 
 def _heuristic_block(draft: str, allowed_links: Sequence[str]) -> Optional[VerifierResult]:
@@ -170,6 +218,14 @@ async def verify_member_agent_draft(
     heuristic = _heuristic_block(draft, allowed_links)
     if heuristic is not None:
         return heuristic
+    clock = schedule_clock_conflict(draft, verification_context)
+    if clock is not None:
+        logger.info(
+            "member verifier schedule clock user=%s issues=%s",
+            user_id,
+            clock.issues,
+        )
+        return clock
 
     links_block = (
         "\n".join(f"- {u}" for u in allowed_links)

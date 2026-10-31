@@ -14,6 +14,7 @@ from aiogram.enums import ParseMode
 from openai import AsyncOpenAI
 
 from bot.services.club_schedule_service import (
+    collapse_duplicate_schedule_events,
     fetch_schedule_allowed_links,
     fetch_schedule_for_prompt,
 )
@@ -221,6 +222,10 @@ async def run_proactive_batch(
 
     await user_storage.close_expired_first_weeks()
     await user_storage.close_first_weeks_without_access()
+    try:
+        await collapse_duplicate_schedule_events(user_storage)
+    except Exception as e:
+        logger.warning("proactive schedule collapse: %s", e)
 
     candidates = await user_storage.list_proactive_candidates(
         limit=max_users * 3,
@@ -378,6 +383,9 @@ async def run_proactive_batch(
             profile=profile,
         )
         if not body:
+            await user_storage.release_subscription_outreach(
+                uid, slug, today_msk_date
+            )
             continue
 
         try:
