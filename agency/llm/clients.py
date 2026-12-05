@@ -26,6 +26,7 @@ class LlmResult:
     ok: bool = True
     error: str = ""
     has_web: bool = False
+    raw_usage: Optional[Dict[str, Any]] = None
 
 
 class LlmHub:
@@ -93,6 +94,20 @@ class LlmHub:
                 text="", provider=provider, model=model, ok=False, error="unknown provider"
             )
         except Exception as e:
+            status = getattr(e, "status_code", None)
+            # Keep the panel useful when a paid provider cannot serve requests.
+            # Preserve the real provider/model and reason in the fallback result.
+            if provider != "openai" and self.has_openai and status in (401, 402, 403):
+                logger.warning("llm %s/%s unavailable (%s), using OpenAI",
+                               provider, model, status)
+                fallback = await self.chat(
+                    provider="openai", model=self.cfg.OPENAI_STRONG_MODEL,
+                    system=system, user=user, temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+                fallback.error = f"fallback_from={provider}/{model}: {str(e)[:300]}" + (
+                    f"; fallback_error={fallback.error}" if fallback.error else "")
+                return fallback
             logger.exception("llm %s/%s failed", provider, model)
             return LlmResult(
                 text="",
@@ -127,6 +142,7 @@ class LlmHub:
             model=model,
             prompt_tokens=getattr(usage, "prompt_tokens", None),
             completion_tokens=getattr(usage, "completion_tokens", None),
+            raw_usage=usage.model_dump(exclude_none=True) if hasattr(usage, "model_dump") else None,
             latency_ms=int((time.monotonic() - t0) * 1000),
             ok=True,
         )
@@ -154,6 +170,7 @@ class LlmHub:
             model=model,
             prompt_tokens=getattr(usage, "input_tokens", None),
             completion_tokens=getattr(usage, "output_tokens", None),
+            raw_usage=usage.model_dump(exclude_none=True) if hasattr(usage, "model_dump") else None,
             latency_ms=int((time.monotonic() - t0) * 1000),
             ok=True,
         )
@@ -171,10 +188,13 @@ class LlmHub:
                 has_web=True,
             )
         model = self.cfg.OPENAI_WEB_MODEL
+        if model in {"gpt-4o-mini-search-preview", "gpt-4o-search-preview"}:
+            model = "gpt-5-search-api"
         try:
-            # search-preview models often reject custom temperature
+            # Chat Completions search models always retrieve web sources.
             resp = await self._openai.chat.completions.create(
                 model=model,
+                web_search_options={},
                 messages=[
                     {
                         "role": "system",
@@ -196,6 +216,7 @@ class LlmHub:
                 model=model,
                 prompt_tokens=getattr(usage, "prompt_tokens", None),
                 completion_tokens=getattr(usage, "completion_tokens", None),
+                raw_usage=usage.model_dump(exclude_none=True) if hasattr(usage, "model_dump") else None,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 ok=True,
                 has_web=True,

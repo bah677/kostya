@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramForbiddenError
 from openai import AsyncOpenAI
 
 from bot.services.club_schedule_service import (
@@ -23,6 +24,8 @@ from bot.services.member_profile_service import (
     build_member_profile_prompt_addon,
 )
 from bot.services.agent_datetime_context import prepend_datetime_context
+from bot.services.club_engagement_policy import decide_club_outreach
+from bot.services.member_outreach_context import format_dated_history, outreach_profile_addon, repeats_recent_message
 from bot.texts.prompts.member_proactive import (
     PROACTIVE_COMPOSE_SYSTEM,
     PROACTIVE_PLANNER_SYSTEM,
@@ -32,6 +35,7 @@ from openai_client.agent_verifier_loop import run_with_verifier_retries
 from openai_client.member_agent_verifier import extract_allowed_links_from_context
 from openai_client.rag_search_planner import retrieve_for_user_message
 from openai_client.member_agents_client import MEMBER_RAG_SETTINGS
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 if TYPE_CHECKING:
@@ -55,29 +59,33 @@ def proactive_slug_for_today(today_msk: datetime) -> str:
     return f"proactive_{today_msk.strftime('%Y-%m-%d')}"
 
 
-async def _log_llm(user_storage, user_id: int, kind: str, usage) -> None:
+async def _log_llm(user_storage, user_id: int, kind: str, response, finish_reason=None) -> None:
+    provider, model = completion_route(response, CHAT_MODEL)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
-        model=CHAT_MODEL,
+        provider=provider,
+        model=model,
         usage=usage,
         request_kind=kind,
         request_id=request_id,
+        metadata={"finish_reason": finish_reason, "thinking": "disabled"},
     )
     pt, ct, tt, *_ = extract_token_counts_and_extras(usage)
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{CHAT_MODEL}_{kind}",
+        event_type=f"{provider}_{model}_{kind}",
         data={
             "request_id": request_id,
-            "model": CHAT_MODEL,
+            "model": model,
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "total_tokens": tt,
+            "finish_reason": finish_reason,
         },
-        source="deepseek",
+        source=provider,
         outcome="success",
     )
 
@@ -91,11 +99,18 @@ async def plan_proactive_for_user(
     schedule_addon: str,
     days_to_expiry: Optional[int],
 ) -> Dict[str, Any]:
-    profile_addon = build_member_profile_prompt_addon(profile)
+    profile_addon = outreach_profile_addon(profile)
+    try:
+        history = await user_storage.get_member_outreach_history(user_id)
+    except Exception:
+        logger.exception("proactive history unavailable uid=%s", user_id)
+        return {"should_send": False, "goal": "none", "reason": "history_unavailable", "composer_hint": ""}
     user_block = (
         f"user_id: {user_id}\n"
         f"Дней до конца лицензии: {days_to_expiry if days_to_expiry is not None else '—'}\n\n"
-        f"{profile_addon}\n\n{schedule_addon}"
+        f"{profile_addon}\n\n{schedule_addon}\n\n"
+        f"Недавние слова участника:\n{format_dated_history(history, users_only=True)}\n\n"
+        f"История касаний (не источник новых фактов):\n{format_dated_history(history)}"
     )
     try:
         resp = await llm_client.chat.completions.create(
@@ -106,11 +121,18 @@ async def plan_proactive_for_user(
             ],
             temperature=0.25,
             max_tokens=600,
+            extra_body={"thinking": {"type": "disabled"}},
         )
-        await _log_llm(user_storage, user_id, "proactive_planner", resp.usage)
+        await _log_llm(user_storage, user_id, "proactive_planner", resp,
+                       getattr(resp.choices[0], "finish_reason", None))
         data = json.loads(_strip_json_fence(resp.choices[0].message.content or ""))
+        if getattr(resp.choices[0], "finish_reason", None) == "length":
+            raise ValueError("truncated planner")
+        goals = {"first_week", "pre_air", "content_match", "onboarding", "renewal_warmup", "re_engagement", "life_integration", "none"}
+        if not isinstance(data, dict) or type(data.get("should_send")) is not bool or data.get("goal") not in goals:
+            raise ValueError("invalid proactive plan")
         return {
-            "should_send": bool(data.get("should_send")),
+            "should_send": data["should_send"],
             "goal": str(data.get("goal") or "none"),
             "reason": str(data.get("reason") or ""),
             "composer_hint": str(data.get("composer_hint") or ""),
@@ -129,8 +151,14 @@ async def compose_proactive_message(
     plan: Dict[str, Any],
     schedule_addon: str,
     profile: Optional[Dict[str, Any]],
+    trusted_links: Optional[List[str]] = None,
 ) -> Optional[str]:
-    profile_addon = build_member_profile_prompt_addon(profile)
+    profile_addon = outreach_profile_addon(profile)
+    try:
+        history = await user_storage.get_member_outreach_history(user_id)
+    except Exception:
+        logger.exception("proactive compose history unavailable uid=%s", user_id)
+        return None
     retrieved = ""
     if rag_stack is not None and plan.get("composer_hint"):
         try:
@@ -151,16 +179,19 @@ async def compose_proactive_message(
         f"Цель проактива: {plan.get('goal')}\n"
         f"Подсказка: {plan.get('composer_hint')}\n\n"
         f"{profile_addon}\n\n{schedule_addon}\n"
+        f"Недавние слова участника:\n{format_dated_history(history, users_only=True)}\n\n"
+        f"История касаний (не источник новых фактов):\n{format_dated_history(history)}\n"
     )
     if retrieved:
         user_block += f"\nМатериалы:\n{retrieved[:6000]}"
 
     verification_context = "\n\n".join(
-        p for p in (profile_addon, schedule_addon, retrieved) if p
+        p for p in (profile_addon, schedule_addon, plan.get("composer_hint") if trusted_links else "", retrieved) if p
     )
     allowed_links = list(
         dict.fromkeys(
             extract_allowed_links_from_context(retrieved)
+            + list(trusted_links or [])
             + await fetch_schedule_allowed_links(user_storage)
         )
     )
@@ -174,12 +205,16 @@ async def compose_proactive_message(
             ],
             temperature=0.65,
             max_tokens=1000,
+            extra_body={"thinking": {"type": "disabled"}},
         )
-        await _log_llm(user_storage, user_id, "proactive_compose", resp.usage)
+        await _log_llm(user_storage, user_id, "proactive_compose", resp,
+                       getattr(resp.choices[0], "finish_reason", None))
+        if getattr(resp.choices[0], "finish_reason", None) == "length":
+            return None
         return resp.choices[0].message.content
 
     if config.MEMBER_AGENT_VERIFIER_ENABLED:
-        return await run_with_verifier_retries(
+        draft = await run_with_verifier_retries(
             generate=_generate,
             verify_kwargs={
                 "client": llm_client,
@@ -193,7 +228,11 @@ async def compose_proactive_message(
             fallback="",
             user_id=user_id,
         )
-    draft = await _generate()
+    else:
+        draft = await _generate()
+    if repeats_recent_message(draft or "", history):
+        logger.info("proactive duplicate uid=%s — skip", user_id)
+        return None
     return (draft or "").strip() or None
 
 
@@ -231,7 +270,7 @@ async def run_proactive_batch(
         limit=max_users * 3,
     )
     sent = 0
-    slug = proactive_slug_for_today(datetime.now(MSK))
+    slug = f"proactive_{today_msk_date.isoformat()}"
 
     anchors_cache: Optional[list] = None
     topic_cache: Optional[str] = None
@@ -264,6 +303,7 @@ async def run_proactive_batch(
         if sent >= max_users:
             break
         uid = int(row["user_id"])
+        trusted_links = []
 
         first_week_open = bool(row.get("first_week_open"))
         fw = None
@@ -314,7 +354,8 @@ async def run_proactive_batch(
             if due.step in (2, 3, 5):
                 from bot.services.club_group_anchors import format_anchors_for_hint
 
-                hint = f"{hint}\n\n{format_anchors_for_hint(await _anchors())}"
+                trusted_links = await _anchors()
+                hint = f"{hint}\n\n{format_anchors_for_hint(trusted_links)}"
             if due.step == 5:
                 topic = await _topic()
                 if topic:
@@ -336,16 +377,19 @@ async def run_proactive_batch(
             >= config.CLUB_OUTREACH_DAILY_LIMIT
         ):
             continue
-        if not await user_storage.try_claim_subscription_outreach(
-            uid, slug, today_msk_date
-        ):
-            continue
-
         if _wrote_today_msk(row.get("last_dm_at"), today_msk_date):
             continue
 
         profile = await user_storage.get_member_profile(uid)
         if not await user_storage.proactive_slot_available(uid, profile=profile):
+            continue
+
+        decision = await decide_club_outreach(
+            user_storage, uid, kind="first_week" if plan else "proactive",
+        )
+        if not decision.allow:
+            continue
+        if not await user_storage.try_claim_subscription_outreach(uid, slug, today_msk_date):
             continue
 
         schedule_addon = await fetch_schedule_for_prompt(user_storage)
@@ -381,6 +425,7 @@ async def run_proactive_batch(
             plan=plan,
             schedule_addon=schedule_addon,
             profile=profile,
+            trusted_links=trusted_links,
         )
         if not body:
             await user_storage.release_subscription_outreach(
@@ -438,6 +483,8 @@ async def run_proactive_batch(
                 uid,
                 plan.get("goal"),
             )
+        except TelegramForbiddenError:
+            await user_storage.deactivate_user(uid)
         except Exception as e:
             logger.error("proactive send uid=%s: %s", uid, e)
 

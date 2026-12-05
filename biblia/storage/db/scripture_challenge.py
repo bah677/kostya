@@ -269,8 +269,11 @@ class ScriptureChallengeMixin:
             async with self.get_connection() as conn:
                 rows = await conn.fetch(
                     """
-                    SELECT * FROM scripture_challenges
-                     WHERE status = 'active'
+                    SELECT sc.* FROM scripture_challenges sc
+                      JOIN users u ON u.user_id = sc.user_id
+                     WHERE sc.status = 'active'
+                       AND u.bot_blocked_at IS NULL
+                       AND u.is_active IS NOT FALSE
                        AND next_delivery_at IS NOT NULL
                        AND next_delivery_at <= $1
                     """,
@@ -288,8 +291,11 @@ class ScriptureChallengeMixin:
             async with self.get_connection() as conn:
                 rows = await conn.fetch(
                     """
-                    SELECT * FROM scripture_challenges
-                     WHERE status = 'active'
+                    SELECT sc.* FROM scripture_challenges sc
+                      JOIN users u ON u.user_id = sc.user_id
+                     WHERE sc.status = 'active'
+                       AND u.bot_blocked_at IS NULL
+                       AND u.is_active IS NOT FALSE
                        AND next_weekly_review_at IS NOT NULL
                        AND next_weekly_review_at <= $1
                     """,

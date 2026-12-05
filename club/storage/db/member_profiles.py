@@ -391,15 +391,27 @@ class MemberProfilesMixin:
                         cfw.step4_variant AS fw_step4_variant,
                         (cfw.user_id IS NOT NULL
                          AND cfw.ended_at IS NULL) AS first_week_open
-                    FROM license l
+                    FROM (
+                        SELECT user_id, MAX(expires_at) AS expires_at
+                        FROM license WHERE status='active' AND expires_at > NOW()
+                        GROUP BY user_id
+                    ) l
                     JOIN users u ON u.user_id = l.user_id
                     LEFT JOIN member_profiles mp ON mp.user_id = l.user_id
                     LEFT JOIN club_first_week cfw
                       ON cfw.user_id = l.user_id
                      AND cfw.ended_at IS NULL
-                    WHERE l.status = 'active'
-                      AND l.expires_at > NOW()
-                      AND COALESCE(u.is_active, TRUE)
+                    WHERE COALESCE(u.is_active, TRUE)
+                      AND NOT COALESCE(u.is_banned, FALSE)
+                      AND u.bot_blocked_at IS NULL
+                      AND NOT EXISTS (SELECT 1 FROM admins a WHERE a.telegram_user_id=l.user_id)
+                      AND (mp.proactive_cooldown_until IS NULL OR mp.proactive_cooldown_until <= NOW())
+                      AND NOT EXISTS (
+                          SELECT 1 FROM subscription_outreach_sent s
+                          WHERE s.user_id=l.user_id
+                            AND s.outreach_slug = 'proactive_' || (NOW() AT TIME ZONE 'Europe/Moscow')::date::text
+                            AND s.sent_on_date = (NOW() AT TIME ZONE 'Europe/Moscow')::date
+                      )
                     ORDER BY
                         (cfw.user_id IS NOT NULL AND cfw.ended_at IS NULL) DESC,
                         mp.last_dm_at NULLS FIRST,

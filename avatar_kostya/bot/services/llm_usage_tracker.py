@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import uuid
 from typing import Any, Dict, Optional
 
@@ -107,12 +108,12 @@ async def log_chat_usage(
     if storage is None:
         storage = await _lazy_bootstrap_storage()
     if storage is None:
-        logger.debug(
-            "llm_usage skip (not configured): %s/%s/%s",
-            provider,
-            model,
-            request_kind,
-        )
+        from ai_cost_events import record
+        from storage.db.llm_token_normalize import extract_token_counts_and_extras
+        pt, ct, total, raw, cached, _ = extract_token_counts_and_extras(usage)
+        record(os.getenv("DB_NAME"), provider, model, request_kind, prompt=pt, completion=ct,
+               cached=cached or raw.get("prompt_cache_hit_tokens", 0), duration=duration_sec,
+               unresolved=not total)
         return
     uid = _resolve_user_id(user_id)
     try:
@@ -202,6 +203,7 @@ async def log_elevenlabs_tts(
     model_id: str,
     chars: int,
     voice_id: str = "",
+    request_id: Optional[str] = None,
     request_kind: str = "tts",
     user_id: Optional[int] = None,
     metadata: Optional[Dict[str, Any]] = None,
@@ -212,6 +214,9 @@ async def log_elevenlabs_tts(
     if storage is None:
         storage = await _lazy_bootstrap_storage()
     if storage is None:
+        from ai_cost_events import record
+        record(os.getenv("DB_NAME"), "elevenlabs", model_id, request_kind,
+               request_id=request_id, prompt=chars, credits=(metadata or {}).get("credits"))
         return
     uid = _resolve_user_id(user_id)
     meta = dict(metadata or {})
@@ -227,7 +232,7 @@ async def log_elevenlabs_tts(
             int(chars),
             0,
             int(chars),
-            request_id=str(uuid.uuid4()),
+            request_id=request_id or str(uuid.uuid4()),
             duration_sec=duration_sec,
             metadata=meta,
             provider="elevenlabs",
@@ -252,6 +257,11 @@ async def log_image_generation(
     if storage is None:
         storage = await _lazy_bootstrap_storage()
     if storage is None:
+        from ai_cost_events import record
+        from storage.db.llm_token_normalize import extract_token_counts_and_extras
+        pt, ct, _, _, cached, _ = extract_token_counts_and_extras(usage)
+        record(os.getenv("DB_NAME"), "openai", model, request_kind, prompt=pt, completion=ct,
+               cached=cached or 0, count=n, unresolved=True)
         return
     uid = _resolve_user_id(user_id)
     meta = dict(metadata or {})

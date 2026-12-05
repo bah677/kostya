@@ -369,8 +369,14 @@ class MessagesMixin:
                 )
                 return True
         except Exception as e:
-            logger.error(f"❌ Failed to add token usage with metadata: {e}")
-            return False
+            logger.error("Запись расхода в PostgreSQL не удалась (%s)", type(e).__name__)
+            from ai_cost_events import record
+            import os
+
+            return record(os.getenv("DB_NAME"), provider, model, request_kind or "unknown",
+                          request_id=request_id, prompt=prompt_tokens, completion=completion_tokens,
+                          cached=cached_input_tokens or 0, duration=duration_sec, db_fallback=True,
+                          unresolved=not total_tokens and not duration_sec and not model.startswith(("gpt-image", "dall-e")))
 
     async def log_llm_completion_usage(
         self,

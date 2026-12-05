@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import date, datetime, time, timedelta
 from typing import Any, Optional
 from zoneinfo import ZoneInfo
@@ -15,11 +16,12 @@ from aiogram.types import Message
 from bot.features.base import BaseFeature
 from bot.filters.private_only import PRIVATE_CHAT
 from bot.services.llm_cost_report import (
-    build_day_report,
-    format_report_html,
+    format_cost_digest,
     resolve_usd_rub,
 )
 from config import config
+from bot.services.project_ai_budget import elevenlabs_check, project_reports
+from bot.services.prayer_social_stats import prayer_social_stats
 
 logger = logging.getLogger(__name__)
 _MSK = ZoneInfo("Europe/Moscow")
@@ -85,7 +87,7 @@ class LlmCostReportFeature(BaseFeature):
             return
         if not await self._is_admin(message.from_user.id):
             return
-        day = date.today() - timedelta(days=1)
+        day = datetime.now(_MSK).date() - timedelta(days=1)
         raw = (command.args or "").strip()
         send_to_topic = False
         parts = raw.split()
@@ -103,7 +105,7 @@ class LlmCostReportFeature(BaseFeature):
                     parse_mode="HTML",
                 )
                 return
-        text = await self._build_text(day)
+        text = await self._build_digest(day)
         await message.answer(text, parse_mode="HTML", disable_web_page_preview=True)
         if send_to_topic:
             ok = await self._send_to_stats_topic(text)
@@ -115,12 +117,13 @@ class LlmCostReportFeature(BaseFeature):
         while True:
             try:
                 now = datetime.now(_MSK)
-                tomorrow = now.date() + timedelta(days=1)
-                target = datetime.combine(tomorrow, time(0, 5), tzinfo=_MSK)
+                target = datetime.combine(now.date(), time(0, 5), tzinfo=_MSK)
+                if target <= now:
+                    target += timedelta(days=1)
                 delay = max(30.0, (target - now).total_seconds())
                 await asyncio.sleep(delay)
                 yesterday = datetime.now(_MSK).date() - timedelta(days=1)
-                text = await self._build_text(yesterday)
+                text = await self._build_digest(yesterday)
                 ok = await self._send_to_stats_topic(text)
                 logger.info(
                     "[%s] nightly report day=%s sent=%s",
@@ -134,13 +137,13 @@ class LlmCostReportFeature(BaseFeature):
                 logger.exception("[%s] nightly loop: %s", self.name, e)
                 await asyncio.sleep(300)
 
-    async def _build_text(self, day: date) -> str:
-        converter = getattr(self._app, "currency_converter", None) if self._app else None
-        usd_rub = await resolve_usd_rub(converter)
-        report = await build_day_report(
-            self.user_storage, day, usd_rub=usd_rub
-        )
-        return format_report_html(report)
+    async def _build_digest(self, day: date) -> str:
+        converter = getattr(self._app, "currency_converter", None)
+        rate = await resolve_usd_rub(converter, day)
+        reports = await project_reports(day)
+        check = await elevenlabs_check(day, reports, os.getenv("ELEVENLABS_API_KEY"))
+        costs = format_cost_digest(day, reports, rate, reconciliation=check)
+        return costs + "\n\n" + await prayer_social_stats(self._app.bot)
 
     async def _send_to_stats_topic(self, text: str) -> bool:
         chat_id = _report_chat_id()

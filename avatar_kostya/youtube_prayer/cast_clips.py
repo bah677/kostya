@@ -137,6 +137,9 @@ def animate(frame: Path, scene: Scene, *, timeout_sec: float = 900.0) -> Path:
     status_url = job.get("status_url") or f"https://queue.fal.run/{MODEL}/requests/{rid}/status"
     resp_url = job.get("response_url") or f"https://queue.fal.run/{MODEL}/requests/{rid}"
 
+    from ai_cost_events import record
+
+    record(os.getenv("DB_NAME"), "fal", MODEL, "kling_pending", request_id=rid, unresolved=True)
     t0 = time.time()
     status = ""
     while True:
@@ -149,6 +152,7 @@ def animate(frame: Path, scene: Scene, *, timeout_sec: float = 900.0) -> Path:
     if status != "COMPLETED":
         raise RuntimeError(f"статус {status}")
 
+    record(os.getenv("DB_NAME"), "fal", MODEL, "kling_video", request_id=rid, estimate_usd=PRICE_PER_CLIP)
     out = httpx.get(resp_url, headers=h, timeout=120).json()
     url = (out.get("video") or {}).get("url")
     if not url:

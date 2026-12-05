@@ -23,6 +23,7 @@ from youtube_prayer.langs import (
     normalize_lang,
     profile,
     setting,
+    shorts_edit_mode,
     voice_id_for,
 )
 from youtube_prayer.render import SHORT_H, SHORT_W, format_prayer_theme_label, render_vertical_full
@@ -161,7 +162,8 @@ async def run_daily_youtube_shorts_pipeline(
 ) -> ShortsPipelineResult:
     lang = normalize_lang(lang)
     prof = profile(lang)
-    cast_count = _cast_count(lang)
+    edit_mode = shorts_edit_mode(lang)
+    cast_count = _cast_count(lang) if edit_mode == "legacy" else 0
     day = datetime.now(_MSK).strftime("%Y-%m-%d")
 
     day_dir = run_dir_for_day(work_root, day)
@@ -306,11 +308,17 @@ async def run_daily_youtube_shorts_pipeline(
             await _notify(
                 f"🖼 [Short {i}/{len(topics)}] b-roll 9:16 + обложка + рендер ({dur:.0f}с)…"
             )
-            # Первые N роликов пачки собираем из банка героев, остальные —
-            # стоком. Так в один день видно оба видеоряда рядом и можно
-            # сравнить, не рискуя всей пачкой.
+            vertical = item_dir / "short_9x16.mp4"
+            theme_label = theme_overlay_label(meta, topic.trend)
             broll = None
-            if i in cast_slots:
+            if edit_mode == "story_v3":
+                from youtube_shorts.story_edit import render_story_short
+
+                broll = await render_story_short(
+                    item_dir, title=theme_label, topic=topic.trend, spoken=spoken,
+                    word_timings=word_timings, audio=wav, duration=dur, out=vertical,
+                )
+            elif i in cast_slots:
                 # Героиня выбирается на ролик целиком: внутри одного сюжета
                 # лицо меняться не должно.
                 from youtube_prayer.cast import heroine as _heroine
@@ -330,7 +338,7 @@ async def run_daily_youtube_shorts_pipeline(
                         f"🎭 [Short {i}/{len(topics)}] видеоряд с героями · "
                         f"{_heroine(who).label}"
                     )
-            if broll is None:
+            if edit_mode == "legacy" and broll is None:
                 broll = await build_broll_montage(
                     item_dir,
                     query=topic.broll_query,
@@ -348,20 +356,19 @@ async def run_daily_youtube_shorts_pipeline(
                 broll_query=topic.broll_query,
                 broll_path=broll,
             )
-            vertical = item_dir / "short_9x16.mp4"
-            theme_label = theme_overlay_label(meta, topic.trend)
-            await asyncio.to_thread(
-                render_vertical_full,
-                broll_path=broll,
-                audio_wav=wav,
-                out_path=vertical,
-                duration_sec=dur,
-                prayer_text=spoken,
-                work_dir=item_dir,
-                theme_label=theme_label,
-                word_timings=word_timings,
-                lang=lang,
-            )
+            if edit_mode == "legacy":
+                await asyncio.to_thread(
+                    render_vertical_full,
+                    broll_path=broll,
+                    audio_wav=wav,
+                    out_path=vertical,
+                    duration_sec=dur,
+                    prayer_text=spoken,
+                    work_dir=item_dir,
+                    theme_label=theme_label,
+                    word_timings=word_timings,
+                    lang=lang,
+                )
 
             premiere_label = ""
             thumb_path = None
@@ -378,6 +385,20 @@ async def run_daily_youtube_shorts_pipeline(
             )
             if yt is not None:
                 premiere_label = yt.premiere_label
+
+            if lang == "ru" and edit_mode == "story_v3":
+                from youtube_prayer.premiere_schedule import premiere_slot_datetime
+                from youtube_shorts.instagram_outbox import enqueue as enqueue_instagram
+                from youtube_shorts.uploader import shorts_premiere_hours_msk
+
+                try:
+                    scheduled = getattr(yt, "publish_at_msk", None)
+                    when = (datetime.fromisoformat(str(scheduled)) if scheduled else
+                            premiere_slot_datetime(day=day, index=i, slots_msk=shorts_premiere_hours_msk(lang)))
+                    await asyncio.to_thread(enqueue_instagram, f"{day}-{i:02}", vertical,
+                                            theme_label, prayer, when)
+                except (OSError, ValueError):
+                    logger.exception("Instagram enqueue failed day=%s index=%s", day, i)
 
             # Голос в TG-канал — в тот же слот, что премьера на YouTube.
             # Очередь живёт вне item_dir, чтобы cleanup после upload её не снёс.
@@ -468,6 +489,7 @@ async def run_daily_youtube_shorts_pipeline(
                 "day": day,
                 "themes": theme_names,
                 "count": len(theme_names),
+                "edit_mode": edit_mode,
                 "finished_at": datetime.now(_MSK).isoformat(),
             },
         )

@@ -1,0 +1,1 @@
+ALTER TABLE llm_calls ADD COLUMN IF NOT EXISTS raw_usage JSONB;

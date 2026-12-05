@@ -24,6 +24,7 @@ from bot.texts.prompts.stuck_dialog import (
     STUCK_COMPOSE_SYSTEM,
     STUCK_RAG_PLANNER_SYSTEM,
 )
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 if TYPE_CHECKING:
@@ -109,14 +110,16 @@ async def _log_llm(
     user_id: int,
     kind: str,
     model: str,
-    usage: Any,
+    response: Any,
 ) -> None:
     if user_storage is None:
         return
+    provider, model = completion_route(response, model)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
+        provider=provider,
         model=model,
         usage=usage,
         request_kind=kind,
@@ -126,9 +129,9 @@ async def _log_llm(
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{model}_{kind}",
+        event_type=f"{provider}_{model}_{kind}",
         data={
-            "provider": "deepseek",
+            "provider": provider,
             "request_id": request_id,
             "model": model,
             "prompt_tokens": pt,
@@ -160,7 +163,7 @@ async def analyze_dialog(
     )
     await _log_llm(
         user_storage, user_id=user_id, kind="stuck_dialog_analyzer", model=CHAT_MODEL,
-        usage=getattr(resp, "usage", None),
+        response=resp,
     )
     raw = _strip_json_fence(resp.choices[0].message.content or "")
     try:
@@ -233,7 +236,7 @@ async def plan_stuck_rag(
         user_id=user_id,
         kind="stuck_dialog_rag_planner",
         model=CHAT_MODEL,
-        usage=getattr(resp, "usage", None),
+        response=resp,
     )
     raw = _strip_json_fence(resp.choices[0].message.content or "")
     try:
@@ -326,7 +329,7 @@ async def compose_stuck_answer(
         user_id=user_id,
         kind="stuck_dialog_compose",
         model=CHAT_MODEL,
-        usage=getattr(resp, "usage", None),
+        response=resp,
     )
     return (resp.choices[0].message.content or "").strip()
 

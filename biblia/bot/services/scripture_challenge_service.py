@@ -143,6 +143,7 @@ class ScriptureChallengeService:
                 request_kind="scripture_challenge_plan",
                 temperature=0.4,
                 max_tokens=8000,
+                thinking="disabled",
             )
             plan_data = _extract_json_blob(planner_raw or "")
             if not plan_data or "items" not in plan_data:
@@ -160,6 +161,7 @@ class ScriptureChallengeService:
                 request_kind="scripture_challenge_plan_review",
                 temperature=0.2,
                 max_tokens=8000,
+                thinking="disabled",
             )
             review = _extract_json_blob(review_raw or "") or {}
             if review.get("approved"):
@@ -178,6 +180,7 @@ class ScriptureChallengeService:
                     request_kind="scripture_challenge_plan_review_final",
                     temperature=0.2,
                     max_tokens=8000,
+                    thinking="disabled",
                 )
                 review2 = _extract_json_blob(review2_raw or "") or {}
                 if review2.get("approved"):

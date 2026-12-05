@@ -303,6 +303,18 @@ class UsersMixin:
     # Бан / деактивация
     # =====================================================
 
+    async def block_user_for_spam(self, user_id: int) -> bool:
+        """Operator ban; checked before public paid routes and queued work."""
+        try:
+            async with self.get_connection() as conn:
+                return bool(await conn.fetchval(
+                    'UPDATE users SET is_banned=TRUE, is_active=FALSE WHERE user_id=$1 RETURNING user_id',
+                    user_id,
+                ))
+        except Exception:
+            logger.exception('Failed to block spam user=%s', user_id)
+            return False
+
     async def is_user_banned(self, user_id: int) -> bool:
         try:
             async with self.get_connection() as conn:

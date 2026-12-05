@@ -9,10 +9,12 @@ import re
 import time
 from typing import Any, Optional
 
+from openai_client.agents_client import CRISIS_PROVIDER_TIMEOUT_SEC, request_with_fallback
+
 logger = logging.getLogger(__name__)
 
 _CACHE_TTL_SEC = 3600.0
-_LLM_TIMEOUT_SEC = 4.0
+_LLM_TIMEOUT_SEC = 2 * CRISIS_PROVIDER_TIMEOUT_SEC + 1.0
 _CACHE: dict[str, tuple[bool, float]] = {}
 
 CRISIS_FAST = re.compile(
@@ -99,8 +101,9 @@ async def _llm_classify(llm_client: Any, text: str) -> str:
     if client is None:
         raise RuntimeError("llm_client without .client")
 
-    resp = await client.chat.completions.create(
-        model=model,
+    resp, provider, _ = await request_with_fallback(
+        client, model=model, timeout=CRISIS_PROVIDER_TIMEOUT_SEC,
+        user_id=0, request_kind="crisis_classifier",
         messages=[
             {"role": "system", "content": _SYSTEM},
             {"role": "user", "content": user},
@@ -114,7 +117,7 @@ async def _llm_classify(llm_client: Any, text: str) -> str:
         content = (choice.message.content or "").strip()
     # usage log best-effort
     try:
-        if hasattr(llm_client, "_log_usage"):
+        if provider == "deepseek" and hasattr(llm_client, "_log_usage"):
             await llm_client._log_usage(
                 user_id=0,
                 response=resp,

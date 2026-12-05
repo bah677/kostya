@@ -122,7 +122,7 @@ class ClubTopicAssistFeature(BaseFeature):
 
     async def _run_batch(self) -> None:
         api_key = (config.DEEPSEEK_API_KEY or "").strip()
-        if not api_key:
+        if not config.chat_ai_available:
             return
         answers = await run_topic_assist_batch(
             self.user_storage,

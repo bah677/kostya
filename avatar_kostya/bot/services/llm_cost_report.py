@@ -7,9 +7,10 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from decimal import Decimal
+from datetime import timezone
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from zoneinfo import ZoneInfo
 
@@ -128,16 +129,16 @@ _TOKEN_RATES: Dict[str, Tuple[float, float]] = {
     # OpenAI
     "gpt-4o-mini": (0.15, 0.60),
     "gpt-4o": (2.50, 10.00),
+    "gpt-5-search-api": (1.25, 10.00),
+    "claude-sonnet-4-5": (3.00, 15.00),
     "gpt-4.1": (2.00, 8.00),
     "gpt-4.1-mini": (0.40, 1.60),
     "gpt-4.1-nano": (0.10, 0.40),
     "text-embedding-3-small": (0.02, 0.0),
     "whisper-1": (0.0, 0.0),  # отдельно: см. per_request
     # DeepSeek — средний между peak/off-peak flash
-    "deepseek-v4-flash": (0.30, 0.90),
     "deepseek-chat": (0.30, 0.90),
     "deepseek-reasoner": (0.55, 2.19),
-    "deepseek-v4-pro": (0.99, 2.97),
 }
 
 _IMAGE_PER_CALL: Dict[str, float] = {
@@ -153,8 +154,8 @@ _ELEVEN_PER_1K_CHARS: Dict[str, float] = {
 }
 _ELEVEN_DEFAULT_PER_1K = 0.10
 
-# Whisper: нет токенов в логе — фиксированная оценка за запрос (~1 мин)
-_WHISPER_USD_PER_REQUEST = 0.006
+# Whisper тарифицируется за минуту аудио.
+_WHISPER_USD_PER_MINUTE = 0.006
 
 
 def _norm_model(model: str) -> str:
@@ -169,16 +170,21 @@ def estimate_row_usd(
     prompt_tokens: int,
     completion_tokens: int,
     request_count: int,
+    cached_input_tokens: int = 0,
+    at: Optional[datetime] = None,
+    duration_sec: float = 0,
+    missing_duration: Optional[int] = None,
 ) -> Tuple[float, str]:
     """(usd, note). note — короткая пометка к строке."""
     prov = (provider or "").strip().lower()
     mid = _norm_model(model)
+    mid = re.sub(r"-\d{4}-\d{2}-\d{2}$", "", mid)
     kind = (request_kind or "").strip()
     pt = int(prompt_tokens or 0)
     ct = int(completion_tokens or 0)
     n = max(1, int(request_count or 0))
 
-    if prov == "elevenlabs" or kind.startswith("tts"):
+    if prov == "elevenlabs":
         rate = _ELEVEN_PER_1K_CHARS.get(mid, _ELEVEN_DEFAULT_PER_1K)
         usd = (pt / 1000.0) * rate
         return usd, f"{pt} симв"
@@ -189,22 +195,28 @@ def estimate_row_usd(
         per = _IMAGE_PER_CALL.get(mid, 0.04)
         return per * n, f"{n}×картинка"
 
-    if mid == "whisper-1" or kind == "whisper_transcription":
-        return _WHISPER_USD_PER_REQUEST * n, f"{n}×asr"
+    if mid == "whisper-1":
+        seconds = duration_sec + 60 * (n if missing_duration is None and not duration_sec else (missing_duration or 0))
+        return _WHISPER_USD_PER_MINUTE * seconds / 60, f"{seconds:g} с"
 
-    rates = _TOKEN_RATES.get(mid)
-    if rates is None:
-        # эвристика по семейству
-        if "mini" in mid:
-            rates = (0.15, 0.60)
-        elif "flash" in mid or "deepseek" in mid:
-            rates = (0.30, 0.90)
-        elif "gpt-4o" in mid or "gpt-4.1" in mid:
-            rates = (2.50, 10.0)
-        else:
-            rates = (1.0, 3.0)
-    pin, pout = rates
-    usd = (pt / 1_000_000.0) * pin + (ct / 1_000_000.0) * pout
+    cached = max(0, min(pt, cached_input_tokens))
+    if prov == "deepseek" and mid in {"deepseek-flash", "deepseek-v4-flash", "deepseek-v4-pro"}:
+        # Peak UTC weekdays. On PRC public holidays the peak estimate is an upper bound.
+        utc = at.astimezone(timezone.utc) if at else None
+        peak = utc and utc.weekday() < 5 and (1 <= utc.hour < 4 or 6 <= utc.hour < 10)
+        pin, pcache, pout = (0.66, 0.022, 1.98) if mid.endswith("-pro") else (0.15, 0.003, 0.60)
+        factor = 2 if peak else 1
+        usd = factor * ((pt - cached) * pin + cached * pcache + ct * pout) / 1e6
+    elif mid in _TOKEN_RATES and prov in {"deepseek", "openai", "anthropic"}:
+        pin, pout = _TOKEN_RATES[mid]
+        pcache = {"gpt-4o-mini": 0.075, "gpt-4o": 1.25, "gpt-4.1": 0.5,
+                  "gpt-4.1-mini": 0.10, "gpt-4.1-nano": 0.025,
+                  "gpt-5-search-api": 0.125}.get(mid, pin)
+        usd = ((pt - cached) * pin + cached * pcache + ct * pout) / 1e6
+        if kind == "agency_web":
+            usd += n * 0.01
+    else:
+        return 0.0, "требует сверки"
     return usd, f"{_fmt_tokens(pt + ct)} ток"
 
 
@@ -256,6 +268,7 @@ class DayCostReport:
     day: date
     lines: List[CostLine] = field(default_factory=list)
     usd_rub: Optional[float] = None
+    unresolved: int = 0
 
     @property
     def total_usd(self) -> float:
@@ -267,28 +280,44 @@ class DayCostReport:
 
 
 async def fetch_day_usage_rows(storage: Any, day: date) -> List[Dict[str, Any]]:
+    async with storage.get_connection() as conn:
+        return await fetch_connection_usage_rows(conn, day)
+
+
+async def fetch_connection_usage_rows(conn: Any, day: date) -> List[Dict[str, Any]]:
     """Агрегат за календарный день МСК (created_date = UTC date в схеме —
     для отчёта берём окно [day 00:00 MSK, next 00:00 MSK))."""
     start = datetime.combine(day, datetime.min.time(), tzinfo=_MSK)
     end = start + timedelta(days=1)
-    async with storage.get_connection() as conn:
-        rows = await conn.fetch(
-            """
-            SELECT
-                COALESCE(provider, 'unknown') AS provider,
-                COALESCE(request_kind, 'unknown') AS request_kind,
-                COALESCE(model, 'unknown') AS model,
-                COUNT(*)::int AS request_count,
-                COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
-                COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens
-            FROM token_usage
-            WHERE created_at >= $1 AND created_at < $2
-            GROUP BY 1, 2, 3
-            ORDER BY request_count DESC
-            """,
-            start,
-            end,
-        )
+    rows = await conn.fetch(
+        """
+        SELECT
+            COALESCE(provider, 'unknown') AS provider,
+            COALESCE(request_kind, 'unknown') AS request_kind,
+            COALESCE(model, 'unknown') AS model,
+            date_trunc('hour', created_at) AS hour,
+            SUM(LEAST(prompt_tokens, GREATEST(COALESCE(cached_input_tokens,0),
+                COALESCE((raw_usage->>'prompt_cache_hit_tokens')::bigint,0),
+                COALESCE((raw_usage#>>'{prompt_tokens_details,cached_tokens}')::bigint,0)))) AS cached_input_tokens,
+            COALESCE(SUM((raw_usage#>>'{input_tokens_details,image_tokens}')::bigint),0) AS image_input,
+            COALESCE(SUM((raw_usage#>>'{input_tokens_details,text_tokens}')::bigint),0) AS image_text,
+            COALESCE(SUM((raw_usage->>'output_tokens')::bigint),0) AS image_output,
+            COUNT(*) FILTER (WHERE COALESCE((raw_usage->>'output_tokens')::bigint,0)=0) AS no_image_usage,
+            SUM(duration_sec) AS duration_sec,
+            COUNT(*) FILTER (WHERE duration_sec IS NULL) AS missing_duration,
+            COUNT(*) FILTER (WHERE COALESCE(total_tokens,0)=0
+                AND model !~ '^(whisper|gpt-image|dall-e)') AS unresolved,
+            COUNT(*)::int AS request_count,
+            COALESCE(SUM(prompt_tokens), 0)::bigint AS prompt_tokens,
+            COALESCE(SUM(completion_tokens), 0)::bigint AS completion_tokens
+        FROM token_usage
+        WHERE created_at >= $1 AND created_at < $2
+        GROUP BY 1, 2, 3, 4
+        ORDER BY request_count DESC
+        """,
+        start,
+        end,
+    )
     return [dict(r) for r in rows]
 
 
@@ -299,7 +328,14 @@ async def build_day_report(
     usd_rub: Optional[float] = None,
 ) -> DayCostReport:
     rows = await fetch_day_usage_rows(storage, day)
+    return cost_report_from_rows(rows, day, usd_rub=usd_rub)
+
+
+def cost_report_from_rows(
+    rows: Sequence[Dict[str, Any]], day: date, *, usd_rub: Optional[float] = None
+) -> DayCostReport:
     lines: List[CostLine] = []
+    unresolved = 0
     for r in rows:
         bucket = _bucket_for(str(r.get("request_kind") or ""))
         usd, note = estimate_row_usd(
@@ -309,7 +345,26 @@ async def build_day_report(
             prompt_tokens=int(r.get("prompt_tokens") or 0),
             completion_tokens=int(r.get("completion_tokens") or 0),
             request_count=int(r.get("request_count") or 0),
+            cached_input_tokens=int(r.get("cached_input_tokens") or 0),
+            duration_sec=float(r.get("duration_sec") or 0),
+            missing_duration=r.get("missing_duration"),
+            at=r.get("hour") or (datetime.fromtimestamp(r["at"], timezone.utc) if r.get("at") else None),
         )
+        image_rates = {"gpt-image-1": (5, 10, 40), "gpt-image-2": (5, 8, 30),
+                       "gpt-image-2.5-sunburst": (5, 8, 30), "gpt-image-2.5-flare": (2.5, 4, 15)}
+        if r.get("model") in image_rates and r.get("image_output"):
+            text_rate, image_rate, output_rate = image_rates[r["model"]]
+            usd = float(r["image_text"] * text_rate + r["image_input"] * image_rate +
+                        r["image_output"] * output_rate) / 1e6
+            usd += _IMAGE_PER_CALL.get(r["model"], 0.04) * r.get("no_image_usage", 0)
+            note = "токены изображений"
+        if r.get("provider") == "anthropic" and r.get("model", "").startswith("claude-sonnet-4-5"):
+            usd += ((r.get("claude_cache_read") or 0) * 0.30 + (r.get("claude_cache_write") or 0) * 3.75) / 1e6
+        if r.get("estimate_usd") is not None:
+            usd, note = float(r["estimate_usd"]), "оценка за генерацию"
+        unresolved += max(int(r.get("unresolved") or 0),
+                          int(r.get("missing_duration") or 0) if r.get("model") == "whisper-1" else 0,
+                          int(r["request_count"]) if note == "требует сверки" else 0)
         lines.append(
             CostLine(
                 provider=str(r.get("provider") or ""),
@@ -323,7 +378,33 @@ async def build_day_report(
                 bucket=bucket,
             )
         )
-    return DayCostReport(day=day, lines=lines, usd_rub=usd_rub)
+    return DayCostReport(day=day, lines=lines, usd_rub=usd_rub, unresolved=unresolved)
+
+
+def format_cost_digest(day: date, reports: Dict[str, Optional[DayCostReport]], usd_rub: Optional[float], *, reconciliation: str = "") -> str:
+    lines = ["–––––––––––––––––––", f"<b>Себестоимость ИИ · {day:%d.%m.%Y}</b>", ""]
+    for name, report in reports.items():
+        if report is None:
+            value = "данные недоступны"
+        elif not report.lines:
+            value = "нет записанных вызовов"
+        else:
+            value = _fmt_usd(report.total_usd)
+        lines.append(f"{name} · {value}")
+    if all(report is not None for report in reports.values()):
+        total = sum(report.total_usd for report in reports.values())
+        usd = _fmt_usd(total) if total else "$0"
+        rub = _fmt_rub(total, usd_rub) or "курс ₽ недоступен" if total else "0 ₽"
+        unresolved = sum(report.unresolved for report in reports.values())
+        label = "Учтено" if unresolved or reconciliation else "Итого"
+        lines.append(f"<b>{label} ≈ {usd} ({rub})</b>")
+        if unresolved:
+            lines.append(f"Требуют сверки: {unresolved} выз.")
+    else:
+        lines.append("Итог неполный · часть источников недоступна")
+    if reconciliation:
+        lines.append(reconciliation)
+    return "\n".join(lines)
 
 
 def format_report_html(report: DayCostReport) -> str:
@@ -400,14 +481,12 @@ def format_report_html(report: DayCostReport) -> str:
     return text
 
 
-async def resolve_usd_rub(converter: Any) -> Optional[float]:
+async def resolve_usd_rub(converter: Any, day: Optional[date] = None) -> Optional[float]:
     if converter is None:
         return None
     try:
-        from datetime import date as _date
-
         if hasattr(converter, "get_rate_to_rub"):
-            r = await converter.get_rate_to_rub("USD", _date.today())
+            r = await converter.get_rate_to_rub("USD", day or datetime.now(_MSK).date())
             return float(r) if r else None
     except Exception as e:
         logger.debug("usd_rub rate: %s", e)

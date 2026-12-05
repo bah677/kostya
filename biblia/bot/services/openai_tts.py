@@ -6,6 +6,7 @@ import asyncio
 import logging
 from typing import Optional
 
+from ai_cost_events import record_speech
 from openai import AsyncOpenAI
 
 from bot.services.prayer_ssml import (
@@ -71,6 +72,7 @@ class OpenAIPrayerTTS:
 
         client = self._client_or_raise()
         resp = await client.audio.speech.create(**kwargs)
+        record_speech("openai", self.model, len(body), getattr(resp, "headers", {}))
         if hasattr(resp, "aread"):
             wav_bytes = await resp.aread()
         else:

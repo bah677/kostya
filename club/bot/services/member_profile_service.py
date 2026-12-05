@@ -83,11 +83,11 @@ def build_member_profile_prompt_addon(profile: Optional[Dict[str, Any]]) -> str:
         lines.append(f"Участие до: {_fmt_dt_msk(profile['_license_expires_from_db'])}")
 
     if goals:
-        lines.append(f"Что важно участнику (сам говорил): {goals[:500]}")
+        lines.append(f"Ранее называл важным (исторические сведения, актуальность не подтверждена): {goals[:500]}")
 
     if topics:
         recent = " | ".join(str(t)[:80] for t in topics[:5])
-        lines.append(f"Недавние темы в личке: {recent}")
+        lines.append(f"Темы прежних сообщений (даты отдельных тем неизвестны): {recent}")
 
     if materials:
         sent_links = [

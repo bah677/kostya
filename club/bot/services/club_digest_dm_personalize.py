@@ -8,6 +8,7 @@ from typing import Any, Dict, List, Optional
 from bot.services.llm_call_logger import logged_deepseek_chat
 from bot.services.llm_request_kinds import CLUB_DIGEST_PERSONALIZE
 from bot.services.member_profile_service import build_member_profile_prompt_addon
+from bot.services.member_outreach_context import format_dated_history, outreach_profile_addon, repeats_recent_message
 from bot.texts.prompts.club_outreach_policy import DIGEST_PERSONALIZE_SYSTEM
 from bot.utils.telegram_html import sanitize_telegram_html
 from config import config
@@ -34,13 +35,18 @@ async def personalize_digest_for_user(
     first_name: Optional[str] = None,
 ) -> Optional[str]:
     profile = await user_storage.get_member_profile(user_id)
-    profile_addon = build_member_profile_prompt_addon(profile)
-    dm_history = await user_storage.user_recent_private_messages(user_id, limit=12)
+    profile_addon = outreach_profile_addon(profile)
+    try:
+        dm_history = await user_storage.get_member_outreach_history(user_id)
+    except Exception:
+        logger.exception("digest history unavailable uid=%s — skip", user_id)
+        return None
     user_block = (
         f"Имя: {first_name or 'участник'}\n\n"
         f"{profile_addon}\n\n"
         f"Общий дайджест вчерашнего дня в клубе:\n{base_digest_html}\n\n"
-        f"Недавняя переписка с ботом:\n{_format_dm_history(dm_history)}"
+        f"Недавние слова участника (единственный источник личных фактов):\n{format_dated_history(dm_history, users_only=True)}\n\n"
+        f"Прошлые сообщения (только для проверки повторов, не источник новостей):\n{format_dated_history(dm_history)}"
     )
     raw, usage = await logged_deepseek_chat(
         user_storage,
@@ -66,4 +72,7 @@ async def personalize_digest_for_user(
         )
         return None
     safe = sanitize_telegram_html(raw.strip())
+    if repeats_recent_message(safe, dm_history):
+        logger.info("digest duplicate uid=%s — skip", user_id)
+        return None
     return safe if len(safe) >= 40 else None

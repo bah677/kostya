@@ -263,10 +263,9 @@ class SupportFeature(BaseFeature):
             created_time=datetime.now().strftime("%d.%m.%Y %H:%M"),
         )
         if not is_feedback:
-            notification_text += (
-                "\n\n<i>Reply на это сообщение — свой ответ. "
-                "Через минуту придёт 🤖 черновик ИИ (можно отправить или поправить reply).</i>"
-            )
+            notification_text += "\n\n<i>Reply на это сообщение — свой ответ.</i>"
+            if config.SUPPORT_AI_DRAFT_ENABLED:
+                notification_text += "\n<i>Через минуту придёт 🤖 черновик ИИ.</i>"
 
         try:
             thread_kw = (
@@ -864,6 +863,9 @@ class SupportFeature(BaseFeature):
             # черновиком: /fix правит его, /close закрывает тикет молча.
             low = body.casefold()
             if low.startswith(("/fix", "/правка")):
+                if not config.SUPPORT_AI_DRAFT_ENABLED:
+                    err = "ИИ-черновики отключены."
+                    return
                 instruction = body.split(maxsplit=1)
                 instruction = instruction[1].strip() if len(instruction) > 1 else ""
                 if not instruction:
@@ -944,6 +946,9 @@ class SupportFeature(BaseFeature):
         action = action.strip().lower()
 
         if action == "rg":
+            if not config.SUPPORT_AI_DRAFT_ENABLED:
+                await query.answer("ИИ-черновики отключены.", show_alert=True)
+                return
             await query.answer("Перегенерирую…")
             if query.message:
                 await edit_admin_channel_message(

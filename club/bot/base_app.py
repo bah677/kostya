@@ -370,13 +370,14 @@ class TelegramBotApp:
 
         try:
             self._getupdates_lock_fh = _acquire_getupdates_lock("club_bot")
-            await self.bot.delete_webhook(drop_pending_updates=True)
+            await self.bot.delete_webhook(drop_pending_updates=False)
             logger.info("✅ Webhook сброшен")
 
             await asyncio.sleep(5)
 
             allowed_updates = [
                 "message",
+                "edited_message",
                 "callback_query",
                 "my_chat_member",
                 "chat_member",
@@ -385,7 +386,6 @@ class TelegramBotApp:
             await self.dp.start_polling(
                 self.bot,
                 allowed_updates=allowed_updates,
-                skip_updates=True,
                 timeout=60,
             )
 

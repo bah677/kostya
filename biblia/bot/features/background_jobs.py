@@ -130,6 +130,13 @@ class BackgroundJobsFeature(BaseFeature):
         for row in rows:
             uid = int(row["user_id"])
             try:
+                user = await self.user_storage.get_user(uid)
+                guard = getattr(self.bot, 'spam_guard', None)
+                if not user or user.get('is_banned') or not user.get('is_active', True):
+                    await self.user_storage.delete_second_prayer_nudge(uid)
+                    continue
+                if guard and guard.blocked(uid):
+                    continue
                 voice_n = await self.user_storage.count_sent_prayer_voices(uid)
                 if voice_n >= 2:
                     await self.user_storage.delete_second_prayer_nudge(uid)
@@ -205,7 +212,14 @@ class BackgroundJobsFeature(BaseFeature):
             chat_id = int(row["chat_id"])
             text = row.get("text") or ""
             try:
-                reply = await messaging.agents_client.run(
+                user = await self.user_storage.get_user(uid)
+                guard = getattr(self.bot, 'spam_guard', None)
+                if not user or user.get('is_banned') or not user.get('is_active', True):
+                    await self.user_storage.fail_pending_reply(rid, error='recipient_inactive_or_banned')
+                    continue
+                if guard and guard.blocked(uid):
+                    continue
+                reply, via_openai = await messaging.agents_client.run_with_fallback(
                     user_message=text, user_id=uid
                 )
                 if not reply:
@@ -216,13 +230,16 @@ class BackgroundJobsFeature(BaseFeature):
                 from bot.utils.telegram_html_async import (
                     normalize_llm_reply_for_telegram_async,
                 )
-                from bot.utils.telegram_html import strip_subscribe_cta
+                from bot.utils.telegram_html import normalize_llm_reply_for_telegram, strip_subscribe_cta
                 from aiogram.enums import ParseMode
 
                 body, _ = strip_subscribe_cta(reply)
-                html = await normalize_llm_reply_for_telegram_async(
-                    body, user_id=uid, agents_client=messaging.agents_client
-                )
+                if via_openai:
+                    html = normalize_llm_reply_for_telegram(body)
+                else:
+                    html = await normalize_llm_reply_for_telegram_async(
+                        body, user_id=uid, agents_client=messaging.agents_client
+                    )
                 await tg.send_message(chat_id, html, parse_mode=ParseMode.HTML)
                 await self.user_storage.mark_pending_reply_done(rid)
             except Exception as e:

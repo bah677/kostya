@@ -13,6 +13,7 @@ from aiogram.utils.chat_action import ChatActionSender
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from bot.features.base import BaseFeature
+from bot.utils.telegram_html import normalize_llm_reply_for_telegram
 from bot.utils.telegram_html_async import normalize_llm_reply_for_telegram_async
 
 if TYPE_CHECKING:
@@ -201,11 +202,11 @@ class FrequentQuestionsFeature(BaseFeature):
                     tg,
                     thread_id,
                 ):
-                    reply = await messaging.agents_client.run(
+                    reply, via_openai = await messaging.agents_client.run_with_fallback(
                         user_message=prompt, user_id=uid
                     )
             else:
-                reply = await messaging.agents_client.run(
+                reply, via_openai = await messaging.agents_client.run_with_fallback(
                     user_message=prompt, user_id=uid
                 )
         except Exception as e:
@@ -217,12 +218,12 @@ class FrequentQuestionsFeature(BaseFeature):
             await anchor.answer("🙏 Сейчас не получилось сформулировать ответ.")
             return
 
-        oc = messaging.agents_client if messaging else None
-        text_out = await normalize_llm_reply_for_telegram_async(
-            reply,
-            user_id=uid,
-            agents_client=oc,
-        )
+        if via_openai:
+            text_out = normalize_llm_reply_for_telegram(reply)
+        else:
+            text_out = await normalize_llm_reply_for_telegram_async(
+                reply, user_id=uid, agents_client=messaging.agents_client
+            )
         try:
             await anchor.reply(
                 text_out,

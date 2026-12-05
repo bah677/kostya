@@ -1434,7 +1434,9 @@ class PersonalPrayerFeature(BaseFeature):
             "«Во имя Иисуса Христа, амИнь». Без длинных рассуждений — сразу текст молитвы."
         )
         last_text: Optional[str] = None
-        for attempt in range(1, PRAYER_COMPOSE_MAX_ATTEMPTS + 1):
+        # После обрывов последняя попытка у OpenAI. При отказе API клиент
+        # переключается сразу и сообщает, кто фактически дал ответ.
+        for attempt in range(1, PRAYER_COMPOSE_MAX_ATTEMPTS + 2):
             if attempt >= PRAYER_COMPOSE_MAX_ATTEMPTS:
                 thinking = "disabled"
                 effort = None
@@ -1451,9 +1453,12 @@ class PersonalPrayerFeature(BaseFeature):
                 max_tokens=max_tokens,
                 thinking=thinking,
                 reasoning_effort=effort,
+                use_openai=attempt > PRAYER_COMPOSE_MAX_ATTEMPTS,
             )
+            if result.finish_reason == "api_error":
+                return last_text
             text = _strip_prayer_text(result.text or "")
-            if text:
+            if text and result.provider == "deepseek":
                 last_text = text
             truncated = (result.finish_reason or "").lower() == "length"
             looks_ok = bool(text) and prayer_text_looks_complete(text) and not truncated
@@ -1468,24 +1473,25 @@ class PersonalPrayerFeature(BaseFeature):
                     )
                 return text
             logger.warning(
-                "[%s] compose incomplete uid=%s attempt=%s/%s finish=%s "
+                "[%s] compose incomplete uid=%s attempt=%s provider=%s finish=%s "
                 "chars=%s reasoning_tokens=%s completion_tokens=%s tail=%r",
                 self.name,
                 user_id,
                 attempt,
-                PRAYER_COMPOSE_MAX_ATTEMPTS,
+                result.provider,
                 result.finish_reason,
                 len(text or ""),
                 result.reasoning_tokens,
                 result.completion_tokens,
                 (text or "")[-80:],
             )
+            if result.provider == "openai":
+                break
             if attempt < PRAYER_COMPOSE_MAX_ATTEMPTS:
                 await asyncio.sleep(0.4 * attempt)
         logger.error(
-            "[%s] compose still incomplete after %s attempts uid=%s chars=%s",
+            "[%s] compose still incomplete after fallback uid=%s chars=%s",
             self.name,
-            PRAYER_COMPOSE_MAX_ATTEMPTS,
             user_id,
             len(last_text or ""),
         )

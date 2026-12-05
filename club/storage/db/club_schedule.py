@@ -6,6 +6,8 @@ from __future__ import annotations
 
 import json
 import logging
+from contextlib import asynccontextmanager
+from copy import copy
 from datetime import date, datetime, timedelta
 from typing import Any, Dict, List, Optional
 
@@ -15,6 +17,124 @@ INVITEABLE_CONTENT_TYPES = ("air", "qa", "repentance", "other")
 
 
 class ClubScheduleMixin:
+    @asynccontextmanager
+    async def schedule_transaction(self):
+        """One admin message or expansion runs on one connection, in calendar order."""
+        async with self.get_connection() as conn, conn.transaction():
+            await conn.execute("LOCK TABLE club_schedule_events IN SHARE ROW EXCLUSIVE MODE")
+
+            @asynccontextmanager
+            async def connection():
+                yield conn
+
+            storage = copy(self)
+            storage.get_connection = connection
+            yield storage
+            # Some legacy mixins catch SQL errors. An aborted transaction must never be acknowledged.
+            await conn.fetchval("SELECT 1")
+
+    async def expand_series(self, *, through: date, series_id=None) -> int:
+        async with self.get_connection() as conn:
+            result = await conn.execute(
+                """
+                WITH slots AS (
+                    SELECT t.*, d::date AS day,
+                           (d::date + (t.starts_at AT TIME ZONE 'Europe/Moscow')::time)
+                               AT TIME ZONE 'Europe/Moscow' AS slot
+                    FROM club_schedule_events t
+                    CROSS JOIN LATERAL generate_series(
+                        greatest((now() AT TIME ZONE 'Europe/Moscow')::date,
+                                 (t.starts_at AT TIME ZONE 'Europe/Moscow')::date)::timestamp,
+                        least($1::date, coalesce(t.recurrence_until,$1))::timestamp,
+                        interval '1 day') d
+                    WHERE NOT t.is_cancelled AND t.recurrence IN ('daily','weekly')
+                      AND ($2::int IS NULL OR t.id=$2)
+                      AND (t.recurrence='daily' OR extract(isodow FROM d)-1 =
+                          coalesce(t.recurrence_dow,extract(isodow FROM
+                              t.starts_at AT TIME ZONE 'Europe/Moscow')-1))
+                )
+                INSERT INTO club_schedule_events
+                    (starts_at,ends_at,title,content_type,source,series_id,series_day,confidence)
+                SELECT slot,slot+(ends_at-starts_at),title,content_type,'recurrence',id,day,confidence
+                FROM slots t WHERE slot >= now() AND NOT EXISTS (
+                    SELECT 1 FROM club_schedule_events e WHERE e.series_id=t.id AND
+                        (e.series_day=t.day OR (e.starts_at=t.slot AND NOT e.is_cancelled)))
+                """,
+                through,
+                series_id,
+            )
+            return int(result.split()[-1])
+
+    async def events_from_schedule_message(self, chat_id, message_id):
+        async with self.get_connection() as conn:
+            return await conn.fetch(
+                """SELECT * FROM club_schedule_events WHERE source_chat_id=$1 AND source_message_id=$2
+                   AND NOT is_cancelled ORDER BY id""",
+                chat_id,
+                message_id,
+            )
+
+    async def revise_template(self, target, ev, *, cancel=False):
+        """Keep occurrence IDs and individual exceptions when editing a series."""
+        from zoneinfo import ZoneInfo
+
+        msk = ZoneInfo("Europe/Moscow")
+        start = ev.starts_at.astimezone(msk)
+        old = target["starts_at"].astimezone(msk)
+        weekly = target["recurrence"] == "weekly"
+        if target["recurrence"] != ev.recurrence:
+            raise ValueError("Уточните тип повтора для этой серии.")
+        old_dow = (
+            target["recurrence_dow"] if target["recurrence_dow"] is not None else old.weekday()
+        )
+        first_old = start.date()
+        if weekly:
+            # E.g. Monday moved to Sunday may be the previous calendar week.
+            offset = (old_dow - start.weekday() + 3) % 7 - 3
+            first_old += timedelta(days=offset)
+        if ev.previous_starts_at:
+            first_old = ev.previous_starts_at.astimezone(msk).date()
+        async with self.get_connection() as conn:
+            if cancel:
+                await conn.execute(
+                    "UPDATE club_schedule_events SET recurrence_until=$2, updated_at=now() WHERE id=$1",
+                    target["id"],
+                    start.date() - timedelta(days=1),
+                )
+                await conn.execute(
+                    """UPDATE club_schedule_events SET is_cancelled=true,updated_at=now()
+                       WHERE series_id=$1 AND series_day >= $2 AND starts_at>=now() AND NOT is_cancelled""",
+                    target["id"],
+                    start.date(),
+                )
+                return
+            # Preserve the old pattern up to the effective week even for a deferred move.
+            await self.expand_series(through=first_old - timedelta(days=1), series_id=target["id"])
+            await conn.execute(
+                """
+                UPDATE club_schedule_events SET
+                    starts_at=CASE WHEN source='recurrence' THEN starts_at+$3::interval ELSE starts_at END,
+                    ends_at=CASE WHEN source='recurrence' THEN starts_at+$3::interval+$5::interval ELSE ends_at END,
+                    series_day=series_day+$4::int,updated_at=now()
+                WHERE series_id=$1 AND series_day >= $2 AND starts_at>=now()
+                """,
+                target["id"],
+                first_old,
+                start - datetime.combine(first_old, old.timetz()),
+                (start.date() - first_old).days,
+                ev.ends_at - ev.starts_at
+                if ev.ends_at
+                else (target["ends_at"] - target["starts_at"] if target["ends_at"] else None),
+            )
+            await conn.execute(
+                """UPDATE club_schedule_events SET starts_at=$2, ends_at=$2::timestamptz+
+                       coalesce($4::interval,ends_at-starts_at),recurrence_dow=$3,updated_at=now()
+                   WHERE id=$1""",
+                target["id"],
+                ev.starts_at,
+                start.weekday() if weekly else None,
+                ev.ends_at - ev.starts_at if ev.ends_at else None,
+            )
 
     async def insert_club_schedule_event(
         self,
@@ -398,99 +518,92 @@ class ClubScheduleMixin:
         user_id: int,
         kind: str,
         announced_starts_at: Optional[datetime] = None,
+        corrects_send_id: Optional[int] = None,
+        pending: bool = False,
     ) -> bool:
-        revision_kinds = ("correction", "cancel_notice")
-        try:
-            async with self.get_connection() as conn:
-                if kind in revision_kinds:
-                    if announced_starts_at is None:
-                        logger.error(
-                            "try_claim_air_send: %s without announced_starts_at",
-                            kind,
-                        )
-                        return False
-                    row = await conn.fetchrow(
-                        """
-                        INSERT INTO air_invite_sends (
-                            event_id, user_id, kind, announced_starts_at
-                        )
-                        VALUES ($1, $2, $3, $4)
-                        ON CONFLICT (event_id, user_id, kind, announced_starts_at)
-                        WHERE kind IN ('correction', 'cancel_notice')
-                        DO NOTHING
-                        RETURNING id
-                        """,
-                        event_id,
-                        user_id,
-                        kind,
-                        announced_starts_at,
-                    )
-                else:
-                    row = await conn.fetchrow(
-                        """
-                        INSERT INTO air_invite_sends (
-                            event_id, user_id, kind, announced_starts_at
-                        )
-                        VALUES ($1, $2, $3, $4)
-                        ON CONFLICT (event_id, user_id, kind)
-                        WHERE kind IN ('invite', 'reminder', 'recording')
-                        DO NOTHING
-                        RETURNING id
-                        """,
-                        event_id,
-                        user_id,
-                        kind,
-                        announced_starts_at,
-                    )
-                return row is not None
-        except Exception as e:
-            logger.error("try_claim_air_send: %s", e)
-            return False
-
-    async def list_air_invites_out_of_date(
-        self, *, now: datetime
-    ) -> List[Dict[str, Any]]:
-        """Приглашения, после которых событие перенесли или сняли."""
-        try:
-            async with self.get_connection() as conn:
-                rows = await conn.fetch(
-                    """
-                    SELECT e.id AS event_id,
-                           e.title,
-                           e.starts_at,
-                           e.is_cancelled,
-                           e.content_type,
-                           s.user_id,
-                           s.announced_starts_at AS told_starts_at
-                    FROM air_invite_sends s
-                    JOIN club_schedule_events e ON e.id = s.event_id
-                    WHERE s.kind = 'invite'
-                      AND s.announced_starts_at IS NOT NULL
-                      AND (e.is_cancelled OR e.starts_at <> s.announced_starts_at)
-                      AND e.starts_at > $1
-                      AND NOT EXISTS (
-                        SELECT 1 FROM air_invite_sends c
-                        WHERE c.event_id = s.event_id
-                          AND c.user_id = s.user_id
-                          AND (
-                            (
-                              NOT e.is_cancelled
-                              AND c.kind = 'correction'
-                              AND c.announced_starts_at = e.starts_at
-                            )
-                            OR (e.is_cancelled AND c.kind = 'cancel_notice')
-                            OR (e.is_cancelled AND c.kind = 'correction')
-                          )
-                      )
-                    ORDER BY e.starts_at ASC
-                    LIMIT 400
-                    """,
-                    now - timedelta(hours=12),
+        async with self.get_connection() as conn:
+            status = "pending" if pending else "sent"
+            # Check the selected time again after recipient selection.
+            sql = """
+                INSERT INTO air_invite_sends
+                    (event_id,user_id,kind,announced_starts_at,corrects_send_id,delivery_status)
+                SELECT id,$2,$3,$4,$5,$6 FROM club_schedule_events
+                WHERE id=$1 AND (
+                    $3='recording' OR ($3='cancel_notice' AND is_cancelled)
+                    OR (NOT is_cancelled AND starts_at=$4))
+            """
+            if corrects_send_id is not None:
+                sql += """
+                    AND EXISTS (SELECT 1 FROM air_invite_sends s WHERE s.id=$5
+                        AND s.event_id=$1 AND s.user_id=$2 AND s.delivery_status='sent'
+                        AND NOT EXISTS (SELECT 1 FROM air_invite_sends n WHERE n.event_id=$1
+                            AND n.user_id=$2 AND n.id>s.id AND n.delivery_status='sent'
+                            AND n.kind IN ('invite','reminder','correction','cancel_notice')))
+                    ON CONFLICT (event_id,user_id,corrects_send_id) WHERE corrects_send_id IS NOT NULL
+                """
+            else:
+                sql += """
+                    ON CONFLICT (event_id,user_id,kind) WHERE kind IN ('invite','reminder','recording')
+                """
+            sql += """
+                DO UPDATE SET sent_at=now(),delivery_status=excluded.delivery_status,
+                    announced_starts_at=excluded.announced_starts_at,kind=excluded.kind
+                WHERE air_invite_sends.delivery_status='pending'
+                    AND air_invite_sends.sent_at < now()-interval '15 minutes'
+                RETURNING id
+            """
+            return bool(
+                await conn.fetchval(
+                    sql, event_id, user_id, kind, announced_starts_at, corrects_send_id, status
                 )
-                return [dict(r) for r in rows]
-        except Exception as e:
-            logger.error("list_air_invites_out_of_date: %s", e)
-            return []
+            )
+
+    async def finish_air_send(self, event_id, user_id, kind, *, status, corrects_send_id=None):
+        async with self.get_connection() as conn:
+            where = """WHERE event_id=$1 AND user_id=$2 AND kind=$3 AND delivery_status='pending'
+                       AND corrects_send_id IS NOT DISTINCT FROM $4::bigint"""
+            if status == "retry":
+                await conn.execute(
+                    "DELETE FROM air_invite_sends " + where,
+                    event_id,
+                    user_id,
+                    kind,
+                    corrects_send_id,
+                )
+            else:
+                await conn.execute(
+                    "UPDATE air_invite_sends SET delivery_status=$5 " + where,
+                    event_id,
+                    user_id,
+                    kind,
+                    corrects_send_id,
+                    status,
+                )
+
+    async def list_air_invites_out_of_date(self, *, now: datetime) -> List[Dict[str, Any]]:
+        async with self.get_connection() as conn:
+            rows = await conn.fetch(
+                """
+                WITH latest AS (
+                    SELECT DISTINCT ON (s.event_id,s.user_id) s.* FROM air_invite_sends s
+                    JOIN club_schedule_events e ON e.id=s.event_id
+                    WHERE s.delivery_status='sent' AND s.announced_starts_at IS NOT NULL
+                      AND s.kind IN ('invite','reminder','correction','cancel_notice')
+                      AND e.starts_at > $1
+                    ORDER BY s.event_id,s.user_id,s.id DESC
+                )
+                SELECT e.id AS event_id,e.title,e.starts_at,e.is_cancelled,e.content_type,
+                       s.user_id,s.announced_starts_at AS told_starts_at,s.id AS corrects_send_id
+                FROM latest s JOIN club_schedule_events e ON e.id=s.event_id
+                WHERE ((e.is_cancelled AND s.kind<>'cancel_notice') OR
+                      (NOT e.is_cancelled AND e.starts_at<>s.announced_starts_at))
+                  AND NOT EXISTS (SELECT 1 FROM air_invite_sends c WHERE c.corrects_send_id=s.id
+                      AND (c.delivery_status<>'pending' OR c.sent_at >= now()-interval '15 minutes'))
+                ORDER BY e.starts_at,s.id LIMIT 400
+                """,
+                now - timedelta(hours=12),
+            )
+            return [dict(r) for r in rows]
 
     async def user_has_recent_air_revision(
         self,
@@ -546,7 +659,7 @@ class ClubScheduleMixin:
                 rows = await conn.fetch(
                     """
                     SELECT user_id FROM air_invite_sends
-                    WHERE event_id = $1 AND kind = $2
+                    WHERE event_id = $1 AND kind = $2 AND delivery_status='sent'
                     """,
                     event_id,
                     kind,

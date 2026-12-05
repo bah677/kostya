@@ -159,6 +159,14 @@ async def generate_one(
     resp = await client.images.generate(
         model=model, prompt=full_prompt(scene, heroine), n=1, size=SIZE
     )
+    try:
+        from bot.services.llm_usage_tracker import log_image_generation
+
+        await log_image_generation(
+            model=model, request_kind="cast_bank", usage=getattr(resp, "usage", None)
+        )
+    except Exception:
+        logger.exception("Ошибка записи расхода изображения")
     item = resp.data[0]
     raw = getattr(item, "b64_json", None)
     if raw:
@@ -173,14 +181,6 @@ async def generate_one(
             r = await http.get(url)
             r.raise_for_status()
             dest.write_bytes(r.content)
-    try:
-        from bot.services.llm_usage_tracker import log_image_generation
-
-        await log_image_generation(
-            model=model, request_kind="cast_bank", usage=getattr(resp, "usage", None)
-        )
-    except Exception:
-        logger.debug("учёт расхода не записан", exc_info=True)
     return True
 
 

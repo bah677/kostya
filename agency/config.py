@@ -75,7 +75,7 @@ class Config:
 
     OPENAI_MODEL: str = "gpt-4o-mini"
     OPENAI_STRONG_MODEL: str = "gpt-4o"
-    OPENAI_WEB_MODEL: str = "gpt-4o-mini-search-preview"
+    OPENAI_WEB_MODEL: str = "gpt-5-search-api"
     DEEPSEEK_MODEL: str = "deepseek-v4-flash"
     ANTHROPIC_MODEL: str = "claude-sonnet-4-5"
 
@@ -108,6 +108,13 @@ def _paths(name: str) -> tuple:
     return tuple(p.strip() for p in raw.replace(";", ",").split(",") if p.strip())
 
 
+def _web_model() -> str:
+    model = (os.getenv("OPENAI_WEB_MODEL") or "gpt-5-search-api").strip()
+    if model in {"gpt-4o-mini-search-preview", "gpt-4o-search-preview"}:
+        return "gpt-5-search-api"
+    return model or "gpt-5-search-api"
+
+
 def load_config() -> Config:
     admin_raw = (os.getenv("AGENCY_ADMIN_IDS") or "").strip()
     admins: list[int] = []
@@ -129,8 +136,7 @@ def load_config() -> Config:
         ANTHROPIC_API_KEY=(os.getenv("ANTHROPIC_API_KEY") or "").strip(),
         OPENAI_MODEL=os.getenv("OPENAI_MODEL", "gpt-4o-mini") or "gpt-4o-mini",
         OPENAI_STRONG_MODEL=os.getenv("OPENAI_STRONG_MODEL", "gpt-4o") or "gpt-4o",
-        OPENAI_WEB_MODEL=os.getenv("OPENAI_WEB_MODEL", "gpt-4o-mini-search-preview")
-        or "gpt-4o-mini-search-preview",
+        OPENAI_WEB_MODEL=_web_model(),
         DEEPSEEK_MODEL=os.getenv("DEEPSEEK_MODEL", "deepseek-v4-flash")
         or "deepseek-v4-flash",
         ANTHROPIC_MODEL=os.getenv("ANTHROPIC_MODEL", "claude-sonnet-4-5")

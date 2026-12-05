@@ -5,6 +5,8 @@ from __future__ import annotations
 import email
 import imaplib
 import logging
+import socket
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.header import decode_header
@@ -17,6 +19,32 @@ from telemost_mail.email_parse import is_telemost_sender
 from telemost_mail.video_attach import extract_video_bytes
 
 logger = logging.getLogger(__name__)
+
+
+class _BoundedImapSSL(imaplib.IMAP4_SSL):
+    """Prefer working IPv4, with a total connect budget and verified TLS."""
+
+    def _create_socket(self, timeout):
+        deadline = time.monotonic() + (timeout or 15.0)
+        addresses = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+        addresses.sort(key=lambda item: item[0] != socket.AF_INET)
+        last_error = None
+        for family, socktype, proto, _, address in addresses:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            sock = socket.socket(family, socktype, proto)
+            try:
+                sock.settimeout(min(5.0, remaining))
+                sock.connect(address)
+                sock.settimeout(max(0.1, deadline - time.monotonic()))
+                wrapped = self.ssl_context.wrap_socket(sock, server_hostname=self.host)
+                wrapped.settimeout(timeout or 15.0)
+                return wrapped
+            except OSError as exc:
+                last_error = exc
+                sock.close()
+        raise last_error or TimeoutError("IMAP connection deadline exceeded")
 
 
 @dataclass(frozen=True)
@@ -153,6 +181,33 @@ class YandexImapClient:
         self._port = int(port)
         self._folder = folder or "INBOX"
 
+    def _connect(self):
+        for attempt in range(2):
+            conn = None
+            try:
+                conn = _BoundedImapSSL(self._host, self._port, timeout=15.0)
+                conn.login(self._login, self._password)
+                typ, _ = conn.select(self._folder, readonly=True)
+                if typ != "OK":
+                    raise imaplib.IMAP4.error("Cannot select IMAP folder")
+                return conn
+            except (OSError, imaplib.IMAP4.abort):
+                if conn is not None:
+                    try:
+                        conn.shutdown()
+                    except OSError:
+                        pass
+                if attempt:
+                    raise
+                time.sleep(1.0)
+            except Exception:
+                if conn is not None:
+                    try:
+                        conn.shutdown()
+                    except OSError:
+                        pass
+                raise
+
     @property
     def configured(self) -> bool:
         return bool(self._login and self._password)
@@ -174,16 +229,14 @@ class YandexImapClient:
         out: List[FetchedMail] = []
         conn: Optional[imaplib.IMAP4_SSL] = None
         try:
-            conn = imaplib.IMAP4_SSL(self._host, self._port)
-            conn.login(self._login, self._password)
-            conn.select(self._folder)
+            conn = self._connect()
             typ, data = conn.uid("search", None, f'(SINCE "{since_str}")')
             if typ != "OK" or not data or not data[0]:
                 return []
             uids = [u.decode() for u in data[0].split()]
             uids = uids[-limit:]
             for uid in uids:
-                typ, msg_data = conn.uid("fetch", uid, "(RFC822)")
+                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
                 if typ != "OK" or not msg_data:
                     continue
                 raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
@@ -235,9 +288,7 @@ class YandexImapClient:
         max_seen = int(min_uid_exclusive or 0)
         conn: Optional[imaplib.IMAP4_SSL] = None
         try:
-            conn = imaplib.IMAP4_SSL(self._host, self._port)
-            conn.login(self._login, self._password)
-            conn.select(self._folder)
+            conn = self._connect()
             # Надёжнее фильтровать ALL: у Yandex «UID SEARCH N:*» без префикса
             # UID иногда отдаёт дырявый диапазон. Берём старые UID первыми.
             typ, data = conn.uid("search", None, "ALL")
@@ -250,18 +301,19 @@ class YandexImapClient:
             ]
             uids.sort(key=lambda x: int(x))
             batch = uids[: max(1, int(limit))]
-            if batch:
-                max_seen = max(max_seen, int(batch[-1]))
             for uid in batch:
-                typ, msg_data = conn.uid("fetch", uid, "(RFC822)")
+                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
                 if typ != "OK" or not msg_data:
-                    continue
+                    break
                 raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
                 if not raw:
-                    continue
+                    break
                 fetched = _message_to_fetched(uid, raw)
                 if not fetched:
-                    continue
+                    break
+                # Only commit UIDs that were actually fetched and parsed. A
+                # failed connection must never skip the rest of the batch.
+                max_seen = max(max_seen, int(uid))
                 if not is_telemost_sender(fetched.sender, markers):
                     subj_low = (fetched.subject or "").lower()
                     if (
@@ -296,15 +348,13 @@ class YandexImapClient:
         out: List[FetchedMail] = []
         conn: Optional[imaplib.IMAP4_SSL] = None
         try:
-            conn = imaplib.IMAP4_SSL(self._host, self._port)
-            conn.login(self._login, self._password)
-            conn.select(self._folder)
+            conn = self._connect()
             typ, data = conn.uid("search", None, "ALL")
             if typ != "OK" or not data or not data[0]:
                 return []
             uids = [u.decode() for u in data[0].split()][-limit:]
             for uid in uids:
-                typ, msg_data = conn.uid("fetch", uid, "(RFC822)")
+                typ, msg_data = conn.uid("fetch", uid, "(BODY.PEEK[])")
                 if typ != "OK" or not msg_data:
                     continue
                 raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
@@ -336,9 +386,7 @@ class YandexImapClient:
             return 0
         conn: Optional[imaplib.IMAP4_SSL] = None
         try:
-            conn = imaplib.IMAP4_SSL(self._host, self._port)
-            conn.login(self._login, self._password)
-            conn.select(self._folder)
+            conn = self._connect()
             typ, data = conn.uid("search", None, "ALL")
             if typ != "OK" or not data or not data[0]:
                 return 0

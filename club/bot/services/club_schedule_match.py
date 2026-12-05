@@ -66,9 +66,11 @@ def _gap(a: datetime, b: datetime) -> timedelta:
 def same_slot(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     """Одно и то же событие, записанное дважды (в том числе после переноса)."""
     gap = _gap(a["starts_at"], b["starts_at"])
-    if titles_similar(str(a.get("title") or ""), str(b.get("title") or "")):
-        return gap <= _SIMILAR_GAP
-    return gap <= _NEAR_DUPLICATE_GAP
+    if a.get("series_id") != b.get("series_id") or a.get("series_day") != b.get("series_day"):
+        return False
+    return _norm_title(a.get("title", "")) == _norm_title(b.get("title", "")) and gap == timedelta(
+        0
+    )
 
 
 def pick_supersede_target(

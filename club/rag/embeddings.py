@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from chromadb.utils import embedding_functions
 
+from ai_cost_events import meter_embeddings
+
 
 def make_openai_embedding_function(
     *,
@@ -12,7 +14,8 @@ def make_openai_embedding_function(
 ):
     if not api_key or not str(api_key).strip():
         raise ValueError("openai_api_key is required for embeddings")
-    return embedding_functions.OpenAIEmbeddingFunction(
+    function = embedding_functions.OpenAIEmbeddingFunction(
         api_key=api_key.strip(),
         model_name=model_name,
     )
+    return meter_embeddings(function, model_name)

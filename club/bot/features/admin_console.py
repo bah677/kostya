@@ -75,6 +75,7 @@ from bot.states import AdminGiftStates, AdminRefKeyStates
 from bot.services.club_churn_report import ClubChurnReportCollector, load_aboutclub_text
 from bot.services.club_report_collect import ClubReportDailyCollector
 from bot.services.club_report_v2 import ClubReportV2Collector, build_v2_report_messages
+from bot.services.club_stats_digest import collect_club_stats, format_club_stats
 from bot.services.deepseek_churn_analysis import analyze_churn_with_deepseek
 from bot.services.followup_leads_report import (
     collect_followup_leads_report,
@@ -116,8 +117,6 @@ _GRAF_PREFIX = "graf"
 _TD_CONV_PREFIX = "td_conv"
 _EXCL_PAY_PREFIX = "excl_pay"
 _ADMIN_CLEAR_CB = "adm_clear"
-# Telegram HTML не поддерживает <hr/> и многие теги — только разделитель текстом.
-_REPORT_HTML_PART_SEP = "\n\n━━━━━━━━━━━━━━━━━━━━━\n\n"
 _MSK = ZoneInfo("Europe/Moscow")
 _TG_CAPTION_MAX = 1024
 _TG_TEXT_MAX = 4096
@@ -384,82 +383,14 @@ class AdminConsoleFeature(BaseFeature):
                 return
             tid = config.CLUB_REPORT_THREAD_ID if config.CLUB_REPORT_THREAD_ID > 0 else None
 
-            if config.REPORT_LEGACY_ENABLED:
-                collector = ClubReportDailyCollector(
-                    self.user_storage.pool,
-                    club_group_id=config.CLUB_GROUP_ID,
-                )
-                metrics = await collector.get_all_metrics()
-                report_html = collector.format_report(metrics)
-                await self._save_report_snapshot(
-                    metrics=metrics,
-                    report_html=report_html,
-                    source="cron_legacy",
-                )
-                ok_sent = await send_admin_html_message(
-                    self._bot,
-                    report_html,
-                    thread_id=tid,
-                )
-                if ok_sent:
-                    logger.info("[%s] Legacy-отчёт отправлен", self.name)
-                else:
-                    logger.warning("[%s] Legacy-отчёт не отправлен", self.name)
-
-            v2 = ClubReportV2Collector(
-                self.user_storage.pool,
-                club_group_id=config.CLUB_GROUP_ID,
-                user_storage=self.user_storage,
-            )
-            include_llm = config.CLUB_REPORT_INCLUDE_DEEPSEEK
-            metrics_v2 = await v2.collect_all(include_llm=include_llm)
-            v2_parts = build_v2_report_messages(metrics_v2, include_llm=include_llm)
-            v2_ok = 0
-            for part in v2_parts:
-                if await send_admin_html_message(self._bot, part, thread_id=tid):
-                    v2_ok += 1
-            if v2_ok == len(v2_parts):
-                logger.info("[%s] Отчёт v2 (%s сообщ.) отправлен", self.name, v2_ok)
+            metrics = await collect_club_stats(self.user_storage.pool)
+            report = format_club_stats(metrics)
+            delivered = await send_admin_html_message(self._bot, report, thread_id=tid)
+            if delivered:
+                await self._save_report_snapshot(metrics=metrics, report_html=report, source="cron_digest")
+                logger.info("[%s] Короткая сводка клуба отправлена", self.name)
             else:
-                logger.warning(
-                    "[%s] Отчёт v2 отправлен частично: %s/%s",
-                    self.name,
-                    v2_ok,
-                    len(v2_parts),
-                )
-            try:
-                await self._save_report_snapshot(
-                    metrics=metrics_v2,
-                    report_html=_REPORT_HTML_PART_SEP.join(v2_parts),
-                    source="cron_v2",
-                )
-            except Exception as e:
-                logger.error(
-                    "[%s] Снимок отчёта v2 не сохранён (отчёт уже отправлен): %s",
-                    self.name,
-                    e,
-                    exc_info=True,
-                )
-
-            if config.CLUB_OUTREACH_DM_ENABLED or config.CLUB_OUTREACH_DAILY_LIMIT:
-                from bot.services.club_engagement_report import (
-                    build_engagement_report_html,
-                )
-                from bot.services.club_llm_token_report import (
-                    build_llm_token_report_html,
-                )
-
-                eng_html = await build_engagement_report_html(
-                    self.user_storage.pool,
-                    self.user_storage,
-                    api_key=(config.DEEPSEEK_API_KEY or "").strip(),
-                )
-                tok_html = await build_llm_token_report_html(self.user_storage)
-                for extra in (eng_html, tok_html):
-                    if extra and await send_admin_html_message(
-                        self._bot, extra, thread_id=tid
-                    ):
-                        logger.info("[%s] Extra midnight report chunk sent", self.name)
+                logger.warning("[%s] Не удалось отправить сводку клуба", self.name)
         except asyncio.CancelledError:
             logger.warning(
                 "[%s] Cron-отчёт прерван (остановка/рестарт процесса)",
@@ -691,12 +622,12 @@ class AdminConsoleFeature(BaseFeature):
                 user_storage=self.user_storage,
             )
             metrics_v2 = await v2.collect_all(
-                include_llm=opts.include_llm and config.CLUB_REPORT_INCLUDE_DEEPSEEK
+                include_llm=False
             )
             parts.extend(
                 build_v2_report_messages(
                     metrics_v2,
-                    include_llm=opts.include_llm and config.CLUB_REPORT_INCLUDE_DEEPSEEK,
+                    include_llm=False,
                 )
             )
         return parts
@@ -732,7 +663,7 @@ class AdminConsoleFeature(BaseFeature):
         if opts.biblia_club_only:
             mode_bits.append("Библия → Клуб")
         if opts.include_v2:
-            mode_bits.append("v2" + ("" if opts.include_llm else ", без DeepSeek"))
+            mode_bits.append("v2")
         if opts.include_legacy is False:
             pass
         elif opts.include_legacy or (
@@ -1529,7 +1460,7 @@ class AdminConsoleFeature(BaseFeature):
 
         conclusion_html: Optional[str] = None
         key = (getattr(config, "DEEPSEEK_API_KEY", None) or "").strip()
-        if key:
+        if config.chat_ai_available:
             about = load_aboutclub_text()
             json_blob = churn.payload_json_for_llm(payload)
             text = await analyze_churn_with_deepseek(
@@ -1552,7 +1483,7 @@ class AdminConsoleFeature(BaseFeature):
         else:
             conclusion_html = (
                 "<b>🤖 Заключение DeepSeek</b>\n\n"
-                "Ключ <code>DEEPSEEK_API_KEY</code> не задан — выведен только цифровой отчёт."
+                "Ключи ИИ не заданы — выведен только цифровой отчёт."
             )
 
         if conclusion_html:
@@ -1912,7 +1843,7 @@ class AdminConsoleFeature(BaseFeature):
         report_html: str,
         source: str,
     ) -> None:
-        snapshot_date = (datetime.now() - timedelta(days=1)).date()
+        snapshot_date = date.fromisoformat(metrics["report_day"])
         pending = metrics.get("pending_orders") or {}
         paid = metrics.get("paid_orders") or {}
         month_paid = metrics.get("month_paid_orders") or {}

@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import re
+from html.parser import HTMLParser
 from typing import List, Tuple
 
 # В конце ответа менеджера (LLM): показать inline «Вступить в клуб». Строка срезается перед отправкой.
@@ -28,6 +29,36 @@ _ALLOWED_TAG_NAMES = (
     "a",
     "blockquote",
 )
+
+
+def telegram_html_validation_error(text: str) -> str | None:
+    """Reject broken model markup before attempting delivery to Telegram."""
+    class Validator(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.stack = []
+            self.error = None
+
+        def handle_starttag(self, tag, attrs):
+            if tag not in _ALLOWED_TAG_NAMES:
+                self.error = f"HTML: недопустимый тег {tag}"
+            elif tag == "a" and not dict(attrs).get("href"):
+                self.error = "HTML: у ссылки нет href"
+            self.stack.append(tag)
+
+        def handle_endtag(self, tag):
+            if not self.stack or self.stack[-1] != tag:
+                self.error = f"HTML: нарушена вложенность {tag}"
+            else:
+                self.stack.pop()
+
+    parser = Validator()
+    try:
+        parser.feed(text)
+        parser.close()
+    except Exception:
+        return "HTML: не удалось разобрать разметку"
+    return parser.error or (f"HTML: незакрытый тег {parser.stack[-1]}" if parser.stack else None)
 
 
 def sanitize_telegram_html(text: str | None) -> str:

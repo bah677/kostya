@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import logging
-from datetime import date, datetime, timedelta
-from typing import Any, Dict, Optional
+from datetime import datetime, timedelta
+from typing import Optional
 from zoneinfo import ZoneInfo
 
 from bot.utils.admin_channel import send_admin_html_message
@@ -18,98 +18,10 @@ _COHERENCE_KEY = "coherence_watch"
 _EXPAND_DAYS = 14
 
 
-def _aware(dt: datetime) -> datetime:
-    if dt.tzinfo is None:
-        return dt.replace(tzinfo=MSK)
-    return dt.astimezone(MSK)
-
-
 async def expand_recurrence_templates(user_storage) -> int:
     """Создаёт экземпляры daily/weekly на горизонт _EXPAND_DAYS."""
-    templates = await user_storage.list_schedule_recurrence_templates()
-    if not templates:
-        return 0
-    now = datetime.now(MSK)
-    created = 0
-    for tpl in templates:
-        recurrence = (tpl.get("recurrence") or "none").lower()
-        starts = _aware(tpl["starts_at"])
-        until = tpl.get("recurrence_until")
-        series_id = int(tpl["id"])
-        for offset in range(0, _EXPAND_DAYS + 1):
-            day = (now.date() + timedelta(days=offset))
-            if until and day > until:
-                break
-            if recurrence == "weekly":
-                dow = tpl.get("recurrence_dow")
-                if dow is None:
-                    dow = starts.weekday()  # Mon=0
-                if day.weekday() != int(dow):
-                    continue
-            elif recurrence != "daily":
-                continue
-
-            day_start = datetime(day.year, day.month, day.day, tzinfo=MSK)
-            day_end = day_start + timedelta(days=1)
-            if await user_storage.has_schedule_instance_on_day(
-                series_id=series_id, day_start=day_start, day_end=day_end
-            ):
-                continue
-            # День уже отменяли или переносили — не возвращать старый час.
-            if await user_storage.has_cancelled_series_instance_on_day(
-                series_id=series_id, day_start=day_start, day_end=day_end
-            ):
-                continue
-
-            slot = day_start.replace(
-                hour=starts.hour, minute=starts.minute, second=0, microsecond=0
-            )
-            near = await user_storage.list_club_schedule_events(
-                from_at=slot - timedelta(hours=3),
-                to_at=slot + timedelta(hours=3),
-                content_types=[tpl.get("content_type") or "other"],
-                limit=5,
-            )
-            if near:
-                continue
-
-            ends = tpl.get("ends_at")
-            ends_at = None
-            if isinstance(ends, datetime):
-                ends_a = _aware(ends)
-                duration = ends_a - starts
-                if duration.total_seconds() > 0:
-                    ends_at = slot + duration
-
-            eid = await user_storage.insert_club_schedule_event(
-                starts_at=slot,
-                ends_at=ends_at,
-                title=tpl.get("title") or "Событие",
-                content_type=tpl.get("content_type") or "other",
-                source="recurrence",
-                raw_text=f"series:{series_id}",
-                confidence=float(tpl.get("confidence") or 1.0),
-                recurrence="none",
-                series_id=series_id,
-            )
-            if eid:
-                created += 1
-                await user_storage.log_interaction(
-                    user_id=0,
-                    event_category="schedule",
-                    event_type="schedule_event_created",
-                    data={
-                        "event_id": eid,
-                        "source": "recurrence",
-                        "series_id": series_id,
-                        "confidence": float(tpl.get("confidence") or 1.0),
-                    },
-                    source="schedule_recurrence",
-                    outcome="success",
-                )
-    if created:
-        logger.info("schedule recurrence expanded: %s instances", created)
-    return created
+    async with user_storage.schedule_transaction() as tx:
+        return await tx.expand_series(through=datetime.now(MSK).date() + timedelta(days=_EXPAND_DAYS))
 
 
 async def run_horizon_watch(user_storage, bot) -> Optional[str]:

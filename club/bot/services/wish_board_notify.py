@@ -280,6 +280,8 @@ async def post_angel_pool_donation(
     amount: str,
     currency_label: str,
     count: int,
+    previous_count: int = 0,
+    order_id: int | None = None,
 ) -> bool:
     """Пост в топик доски добрых дел об ангельском взносе."""
     from bot.texts import ru_angel_pool as ap_txt
@@ -290,7 +292,9 @@ async def post_angel_pool_donation(
         return False
 
     text = sanitize_telegram_html(
-        ap_txt.GROUP_TOPIC_HTML.format(
+        (ap_txt.GROUP_TOPUP_HTML if previous_count else ap_txt.GROUP_TOPIC_HTML).format(
+            order_id=order_id,
+            added=count - previous_count,
             amount=amount,
             currency_label=currency_label,
             count=count,

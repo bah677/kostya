@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from ai_cost_events import record_response
+
 import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, List, Optional
 from zoneinfo import ZoneInfo
 
 from openai import AsyncOpenAI
@@ -24,7 +26,7 @@ CHAT_MODEL = "deepseek-chat"
 _FALLBACK_MODEL = "deepseek-v4-flash"
 
 _SCHEDULE_HINT = re.compile(
-    r"расписан|эфир|молитв|подкаст|покаян|вопрос.?ответ|перенес|отмен|"
+    r"расписан|эфир|молитв|подкаст|покаян|вопрос.?ответ|перен[её]с|перенос|отмен|добавь|запиши|"
     r"завтра|послезавтра|понедельник|вторник|сред|четверг|пятниц|суббот|воскресен|"
     r"\d{1,2}[:.]\d{2}",
     re.IGNORECASE,
@@ -41,6 +43,9 @@ class ExtractedScheduleEvent:
     is_cancelled: bool
     recurrence: str = "none"
     recurrence_dow: Optional[int] = None
+    previous_starts_at: Optional[datetime] = None
+    previous_dow: Optional[int] = None
+    previous_title: str = ""
 
 
 def text_looks_like_schedule(text: str) -> bool:
@@ -105,6 +110,7 @@ async def _call_schedule_llm(
         max_tokens=max_tokens,
         response_format={"type": "json_object"},
     )
+    record_response(resp, model, "schedule_extract")
     choice = resp.choices[0]
     content = (choice.message.content or "").strip()
     finish = str(getattr(choice, "finish_reason", "") or "")
@@ -135,26 +141,26 @@ async def extract_schedule_events_from_text(
 
     user_block = (
         f"Источник: {context_label}\n\n"
-        f"Текст:\n{body[:8000]}"
+        f"Изменения из нового сообщения:\n{body[:8000]}"
     )
     system = prepend_datetime_context(SCHEDULE_EXTRACTOR_SYSTEM)
     raw = ""
     try:
-        raw, finish = await _call_schedule_llm(
-            client,
-            model=CHAT_MODEL,
-            system=system,
-            user_block=user_block,
-            max_tokens=2000,
-        )
-        if not raw:
-            raw, finish = await _call_schedule_llm(
-                client,
-                model=_FALLBACK_MODEL,
-                system=system,
-                user_block=user_block,
-                max_tokens=8000,
-            )
+        for model, budget in ((CHAT_MODEL, 4000), (_FALLBACK_MODEL, 8000)):
+            try:
+                raw, finish = await _call_schedule_llm(
+                    client,
+                    model=model,
+                    system=system,
+                    user_block=user_block,
+                    max_tokens=budget,
+                )
+            except Exception as exc:
+                logger.warning("schedule extract model=%s failed: %s", model, type(exc).__name__)
+                raw, finish = "", "error"
+            if raw and finish != "length":
+                break
+            raw = ""
         if not raw:
             logger.warning("schedule extract failed: empty LLM response (finish=%s)", finish)
             return [], 0.0
@@ -191,6 +197,11 @@ async def extract_schedule_events_from_text(
             recurrence_dow = int(dow) if dow is not None and recurrence == "weekly" else None
         except (TypeError, ValueError):
             recurrence_dow = None
+        if recurrence == "weekly":
+            recurrence_dow = starts.weekday()
+        previous_dow = item.get("previous_dow")
+        if type(previous_dow) is not int or previous_dow not in range(7):
+            previous_dow = None
         out.append(
             ExtractedScheduleEvent(
                 action=action,
@@ -201,6 +212,9 @@ async def extract_schedule_events_from_text(
                 is_cancelled=cancelled,
                 recurrence=recurrence,
                 recurrence_dow=recurrence_dow,
+                previous_starts_at=_parse_dt_iso(item.get("previous_starts_at_iso")),
+                previous_dow=previous_dow,
+                previous_title=str(item.get("previous_title") or "").strip()[:500],
             )
         )
     return out, confidence

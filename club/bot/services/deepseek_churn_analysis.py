@@ -5,7 +5,8 @@ from __future__ import annotations
 import logging
 from typing import Optional
 
-import httpx
+from ai_cost_events import record_response
+from openai_client.club_chat import ClubChatClient
 
 from bot.texts.prompts.churn_analysis import (
     CHURN_ANALYSIS_SYSTEM,
@@ -14,7 +15,6 @@ from bot.texts.prompts.churn_analysis import (
 
 logger = logging.getLogger(__name__)
 
-DEEPSEEK_API_URL = "https://api.deepseek.com/v1/chat/completions"
 DEFAULT_MODEL = "deepseek-v4-flash"
 
 
@@ -42,30 +42,11 @@ async def analyze_churn_with_deepseek(
         ],
     }
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
-
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            r = await client.post(DEEPSEEK_API_URL, json=payload, headers=headers)
-            r.raise_for_status()
-            data = r.json()
-        choices = data.get("choices") or []
-        if not choices:
-            logger.warning("deepseek: empty choices: %s", data)
-            return None
-        msg = choices[0].get("message") or {}
-        content = (msg.get("content") or "").strip()
-        return content or None
-    except httpx.HTTPStatusError as e:
-        logger.warning(
-            "deepseek HTTP %s: %s",
-            e.response.status_code,
-            (e.response.text or "")[:500],
-        )
-        return None
+        client = ClubChatClient(api_key=api_key, timeout=timeout_sec)
+        response = await client.create(**payload)
+        record_response(response, model, "churn_report")
+        return response.choices[0].message.content.strip()
     except Exception as e:
         logger.warning("deepseek request failed: %s", e)
         return None

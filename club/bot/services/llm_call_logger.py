@@ -6,10 +6,10 @@ import logging
 import uuid
 from typing import Any, Dict, Optional, Tuple
 
-import httpx
+from openai_client.club_chat import ClubChatClient, completion_route
 
 from bot.services.agent_datetime_context import prepend_datetime_context
-from bot.services.deepseek_churn_analysis import DEEPSEEK_API_URL, DEFAULT_MODEL
+from bot.services.deepseek_churn_analysis import DEFAULT_MODEL
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 logger = logging.getLogger(__name__)
@@ -51,36 +51,28 @@ async def logged_deepseek_chat(
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
     if thinking:
-        payload["thinking"] = {"type": thinking}
+        payload["extra_body"] = {"thinking": {"type": thinking}}
 
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            r = await client.post(DEEPSEEK_API_URL, json=payload, headers=headers)
-            r.raise_for_status()
-            data = r.json()
+        client = ClubChatClient(api_key=api_key, timeout=timeout_sec)
+        response = await client.create(**payload)
     except Exception as e:
         logger.warning("logged_deepseek_chat %s uid=%s: %s", request_kind, user_id, e)
         return None, None
 
-    choices = data.get("choices") or []
-    if not choices:
-        return None, None
-
-    choice0 = choices[0] or {}
-    content = (choice0.get("message") or {}).get("content") or None
-    finish_reason = choice0.get("finish_reason")
-    usage_raw = data.get("usage")
+    provider, model = completion_route(response, model)
+    content = response.choices[0].message.content
+    finish_reason = response.choices[0].finish_reason
+    usage_raw = response.usage.model_dump() if response.usage else None
+    if provider == "openai":
+        thinking = None
 
     if user_storage and usage_raw:
         request_id = str(uuid.uuid4())
         try:
             await user_storage.log_llm_completion_usage(
                 user_id=int(user_id or 0),
-                provider="deepseek",
+                provider=provider,
                 model=model,
                 usage=usage_raw,
                 request_kind=request_kind,
@@ -95,9 +87,9 @@ async def logged_deepseek_chat(
             await user_storage.log_interaction(
                 user_id=int(user_id or 0),
                 event_category="llm",
-                event_type=f"deepseek_{model}_{request_kind}",
+                event_type=f"{provider}_{model}_{request_kind}",
                 data={
-                    "provider": "deepseek",
+                    "provider": provider,
                     "request_id": request_id,
                     "model": model,
                     "request_kind": request_kind,
@@ -107,7 +99,7 @@ async def logged_deepseek_chat(
                     "finish_reason": finish_reason,
                     "thinking": thinking,
                 },
-                source="deepseek",
+                source=provider,
                 outcome="success",
             )
         except Exception as e:

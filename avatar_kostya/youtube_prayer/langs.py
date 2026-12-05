@@ -322,3 +322,12 @@ def bot_username_for(lang: Optional[str]) -> str:
     if not name and p.bot_username_env != "YT_SHORTS_BOT_USERNAME":
         name = (os.getenv("YT_SHORTS_BOT_USERNAME") or "").strip()
     return name.lstrip("@")
+
+
+def shorts_edit_mode(lang: str) -> str:
+    if normalize_lang(lang) != "ru":
+        return "legacy"
+    mode = str(setting("YT_SHORTS_EDIT_MODE", "legacy")).strip()
+    if mode not in {"legacy", "story_v3"}:
+        raise ValueError(f"Unknown YT_SHORTS_EDIT_MODE: {mode!r}")
+    return mode

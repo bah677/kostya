@@ -9,9 +9,11 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
+from bot.utils.telegram_send import call_with_flood_retry
 
 from bot.services.club_engagement_policy import decide_club_outreach
-from bot.services.club_schedule_match import aware_msk, titles_similar
+from bot.services.club_schedule_match import aware_msk
 from bot.texts import ru_club_schedule as sch_txt
 from config import config
 from storage.db.club_schedule import INVITEABLE_CONTENT_TYPES
@@ -149,21 +151,30 @@ async def _successor_for_cancelled(user_storage, row: Dict[str, Any]) -> Optiona
         limit=20,
     )
     told = _aware(row["told_starts_at"]) if row.get("told_starts_at") else starts
-    best: Optional[Dict[str, Any]] = None
-    best_gap: Optional[float] = None
     for ev in events:
-        if int(ev["id"]) == int(row["event_id"]):
-            continue
-        gap = abs((_aware(ev["starts_at"]) - told).total_seconds())
-        similar = titles_similar(
-            str(ev.get("title") or ""), str(row.get("title") or "")
+        if (
+            ev["id"] != row["event_id"]
+            and _same_clock(ev["starts_at"], told)
+            and ev["title"].strip().casefold() == row["title"].strip().casefold()
+        ):
+            return ev
+    return None
+
+
+async def _deliver_air_message(storage, bot, uid, body, event_id, kind, *, previous=None):
+    try:
+        await call_with_flood_retry(
+            lambda: bot.send_message(
+                uid, body, parse_mode=ParseMode.HTML, disable_web_page_preview=True
+            )
         )
-        if not similar and gap > 5 * 3600:
-            continue
-        if best is None or (best_gap is not None and gap < best_gap):
-            best = ev
-            best_gap = gap
-    return best
+    except Exception as exc:
+        status = (
+            "failed" if isinstance(exc, (TelegramBadRequest, TelegramForbiddenError)) else "retry"
+        )
+        await storage.finish_air_send(event_id, uid, kind, status=status, corrects_send_id=previous)
+        raise
+    await storage.finish_air_send(event_id, uid, kind, status="sent", corrects_send_id=previous)
 
 
 async def run_schedule_revision_notices(user_storage, bot) -> Dict[str, int]:
@@ -191,10 +202,13 @@ async def run_schedule_revision_notices(user_storage, bot) -> Dict[str, int]:
             new_event_id = int(successor["id"]) if successor else None
             told = row.get("told_starts_at") or row.get("starts_at")
             quiet = _same_clock(told, new_starts)
+        if quiet:
+            kind = "cancel_notice"
+        previous = row.get("corrects_send_id")
         if not await user_storage.try_claim_air_send(
             event_id=event_id,
             user_id=uid,
-            kind=kind,
+            kind=kind, corrects_send_id=previous, pending=not quiet,
             announced_starts_at=announced,
         ):
             skipped += 1
@@ -210,9 +224,7 @@ async def run_schedule_revision_notices(user_storage, bot) -> Dict[str, int]:
             skipped += 1
             continue
         try:
-            await bot.send_message(
-                uid, body, parse_mode=ParseMode.HTML, disable_web_page_preview=True
-            )
+            await _deliver_air_message(user_storage, bot, uid, body, event_id, kind, previous=previous)
             sent += 1
             if new_event_id is not None:
                 await user_storage.try_claim_air_send(
@@ -301,16 +313,14 @@ async def run_air_invite_batch(
         if not await user_storage.try_claim_air_send(
             event_id=event_id,
             user_id=uid,
-            kind="invite",
+            kind="invite", pending=True,
             announced_starts_at=_aware(event["starts_at"]),
         ):
             skipped += 1
             continue
 
         try:
-            await bot.send_message(
-                uid, html_body, parse_mode=ParseMode.HTML, disable_web_page_preview=True
-            )
+            await _deliver_air_message(user_storage, bot, uid, html_body, event_id, "invite")
             sent += 1
             await user_storage.increment_proactive_sent_today(uid)
             await _maybe_complete_first_week_step4(user_storage, uid)
@@ -384,15 +394,13 @@ async def run_air_reminder_batch(
         if not await user_storage.try_claim_air_send(
             event_id=event_id,
             user_id=uid,
-            kind="reminder",
+            kind="reminder", pending=True,
             announced_starts_at=_aware(event["starts_at"]),
         ):
             total["skipped"] += 1
             continue
         try:
-            await bot.send_message(
-                uid, html_body, parse_mode=ParseMode.HTML, disable_web_page_preview=True
-            )
+            await _deliver_air_message(user_storage, bot, uid, html_body, event_id, "reminder")
             total["sent"] += 1
             await user_storage.increment_proactive_sent_today(uid)
             await user_storage.log_interaction(

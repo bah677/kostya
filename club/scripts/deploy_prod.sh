@@ -248,6 +248,7 @@ deploy_target() {
     echo "==> [1/9] Архив кода прода: ${archive}"
     (
       cd "${prod_parent}"
+      umask 077
       tar -czf "${archive}" \
         --exclude="${prod_name}/venv" \
         --exclude="${prod_name}/.venv" \
@@ -271,12 +272,14 @@ deploy_target() {
 
   if [[ "${SKIP_RSYNC}" != "1" ]]; then
     echo "==> [3/9] rsync ${CLUB_DEV_ROOT}/ -> ${CURRENT_PROD_ROOT}/"
-    rsync -a --delete \
+    rsync -aL "${CLUB_DEV_ROOT}/ai_cost_events.py" "${CURRENT_PROD_ROOT}/"
+    rsync -a --exclude=/ai_cost_events.py --delete \
       --filter='protect venv/' \
       --filter='protect .venv/' \
       --filter='protect .env' \
       --filter='protect data/' \
       --filter='protect log/' \
+      --filter='protect logs/' \
       --filter='protect LogFromProd/' \
       --filter='protect exports/' \
       --exclude='venv/' \
@@ -284,6 +287,7 @@ deploy_target() {
       --exclude='.env' \
       --exclude='data/' \
       --exclude='log/' \
+      --exclude='logs/' \
       --exclude='LogFromProd/' \
       --exclude='exports/' \
       --exclude='scripts/send_angel_announcement.py' \
@@ -330,7 +334,7 @@ deploy_target() {
     DB_HOST="${DB_HOST:-localhost}"
     DB_PORT="${DB_PORT:-5432}"
     export PGPASSWORD="${DB_PASSWORD}"
-    pg_dump -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" -Fc -f "${dump_file}"
+    (umask 077; pg_dump -h "${DB_HOST}" -p "${DB_PORT}" -U "${DB_USER}" -d "${DB_NAME}" -Fc -f "${dump_file}")
     unset PGPASSWORD
     chown_to_run_user_if_root "${dump_file}"
     echo "    $(du -h "${dump_file}" | cut -f1)"

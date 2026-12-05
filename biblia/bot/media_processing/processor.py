@@ -123,7 +123,8 @@ class MediaProcessor:
                                 user_id=user_id,
                                 confidence=0.0,
                                 has_text=False,
-                                processing_time_ms=int((asyncio.get_event_loop().time() - start_time) * 1000)
+                                processing_time_ms=int((asyncio.get_event_loop().time() - start_time) * 1000),
+                                metadata={'error': 'download_failed'},
                             )
                         if config.media_inbound_archive_enabled:
                             await self.user_storage.archive_inbound_media_file(
@@ -376,4 +377,4 @@ class MediaProcessor:
                 await message.reply("⏳ Обрабатываю ваше сообщение...")
                 
         except Exception as e:
-            logger.error(f"❌ Failed to send processing notification: {e}")        
+            logger.error(f"❌ Failed to send processing notification: {e}")

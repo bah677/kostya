@@ -490,7 +490,7 @@ class ScriptureChallengeFeature(BaseFeature):
         )
 
         plan_items = await self.service.build_plan_with_review(
-            user_id=message.from_user.id,
+            user_id=ch['user_id'],
             summary=summary,
             duration_days=duration,
             intake_transcript=transcript,

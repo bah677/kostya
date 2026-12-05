@@ -21,8 +21,7 @@ MIN_AMOUNT_EUR_HINT = 100
 @dataclass(frozen=True)
 class AngelPoolCandidate:
     user_id: int
-    expires_at: Any = None
-    license_type: str = ""
+    window_no: int = 1
 
 
 def parse_donation_amount(text: str) -> Optional[float]:
@@ -97,28 +96,13 @@ def pick_angel_pool_winners(
         return []
 
     rnd = rng if rng is not None else random.Random()
-    pool: List[AngelPoolCandidate] = list(candidates)
-    rnd.shuffle(pool)
-
-    winners: List[int] = []
-    draws = min(slots, len(pool))
-    for _ in range(draws):
-        weights = [1.0 / (1 + int(prior_wins.get(c.user_id, 0))) for c in pool]
-        total = sum(weights)
-        if total <= 0:
-            break
-        pick = rnd.choices(range(len(pool)), weights=weights, k=1)[0]
-        winner = pool.pop(pick)
-        winners.append(winner.user_id)
-    return winners
-
-
-def candidates_from_rows(rows: Sequence[Dict[str, Any]]) -> List[AngelPoolCandidate]:
-    return [
-        AngelPoolCandidate(
-            user_id=int(r["user_id"]),
-            expires_at=r.get("expires_at"),
-            license_type=str(r.get("license_type") or ""),
-        )
-        for r in rows
-    ]
+    # Внутри окна вес обратно пропорционален числу прошлых выигрышей.
+    # Экспоненциальная жеребьёвка даёт взвешенную выборку без повторов.
+    ranked = sorted(
+        candidates,
+        key=lambda c: (
+            c.window_no,
+            rnd.expovariate(1 / (1 + prior_wins.get(c.user_id, 0))),
+        ),
+    )
+    return [c.user_id for c in ranked[:slots]]

@@ -342,6 +342,10 @@ class Config:
             raise ValueError(f"Отсутствуют обязательные переменные: {', '.join(missing)}")
 
     @property
+    def chat_ai_available(self) -> bool:
+        return bool(self.DEEPSEEK_API_KEY or self.OPENAI_API_KEY)
+
+    @property
     def database_url(self) -> str:
         return f"postgresql://{self.DB_USER}:{self.DB_PASSWORD}@{self.DB_HOST}:{self.DB_PORT}/{self.DB_NAME}"
 
@@ -387,7 +391,7 @@ class Config:
     @property
     def club_outreach_dm_active(self) -> bool:
         """Дайджест и цитаты в личку (batch + LLM per user)."""
-        return bool(self.CLUB_OUTREACH_DM_ENABLED and (self.DEEPSEEK_API_KEY or "").strip())
+        return bool(self.CLUB_OUTREACH_DM_ENABLED and self.chat_ai_available)
 
     @property
     def club_topic_assist_active(self) -> bool:
@@ -396,7 +400,7 @@ class Config:
             self.CLUB_TOPIC_ASSIST_ENABLED
             and self.CLUB_GROUP_ID
             and self.CLUB_TOPIC_ASSIST_THREAD_ID > 0
-            and (self.DEEPSEEK_API_KEY or "").strip()
+            and self.chat_ai_available
         )
 
     @property

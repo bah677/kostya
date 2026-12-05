@@ -109,7 +109,57 @@ def load_recent_pulse_plain_texts(path: Optional[Path] = None) -> list[str]:
 
 
 def _normalize_scripture_ref(ref: str) -> str:
-    return re.sub(r"\s+", " ", (ref or "").lower().strip("() "))
+    return normalize_scripture_ref(ref)
+
+
+def normalize_scripture_ref(ref: str) -> str:
+    value = re.sub(r"\s+", " ", (ref or "").lower().replace("ё", "е").strip("() "))
+    value = re.sub(r"^(?:к |от )", "", value)
+    value = re.sub(r"^([123])(?:-[ея])?\s+", r"\1 ", value)
+    match = re.search(r"\d+\s*:\s*\d+(?:\s*[–—-]\s*\d+)?", value)
+    if not match:
+        return value
+    book = value[:match.start()].strip(" .")
+    aliases = {
+        "матф": "мф", "матфея": "мф", "матфей": "мф", "мф": "мф", "мт": "мф",
+        "марка": "мк", "мар": "мк", "мк": "мк",
+        "луки": "лк", "лук": "лк", "лк": "лк",
+        "иоанна": "ин", "иоан": "ин", "иоанн": "ин", "ин": "ин",
+        "иакова": "иак", "иаков": "иак", "иак": "иак",
+        "петра": "пет", "петр": "пет", "пет": "пет",
+        "галатам": "гал", "гал": "гал", "ефесянам": "еф", "еф": "еф",
+        "фессалоникийцам": "фес", "фес": "фес", "фесс": "фес",
+        "филиппийцам": "флп", "флп": "флп", "римлянам": "рим", "рим": "рим",
+        "коринфянам": "кор", "кор": "кор", "евреям": "евр", "евр": "евр",
+        "исайя": "ис", "исаия": "ис", "ис": "ис",
+        "псалом": "пс", "псалтирь": "пс", "псалмы": "пс", "пс": "пс",
+        "притчи": "притч", "прит": "притч", "притч": "притч",
+    }
+    number = re.match(r"^([123])\s+", book)
+    prefix = number.group(0) if number else ""
+    bare = book[len(prefix):].strip(" .")
+    return prefix + aliases.get(bare, bare) + " " + re.sub(r"\s+", "", match.group(0)).replace("–", "-").replace("—", "-")
+
+
+def extract_scripture_refs(text: str) -> list[str]:
+    plain = re.sub(r"<[^>]*>", " ", text or "")
+    return re.findall(
+        r"(?i)(?<!\w)(?:(?:[123](?:-[ея])?)\s*)?"
+        r"(?:Матф(?:ея|ей)?|Мф|Мт|Марк(?:а)?|Мк|Лук(?:и)?|Лк|Иоанн?а?|Ин|"
+        r"Иаков[а]?|Иак|Петр[а]?|Пет|Галатам|Гал|Ефесянам|Еф|Филиппийцам|Флп|"
+        r"Фессалоникийцам|Фесс?|Коринфянам|Кор|Римлянам|Рим|Евреям|Евр|"
+        r"Исаия|Ис|Псалом|Псалмы|Пс|Притчи|Притч|Прит|"
+        r"Бытие|Быт|Исход|Исх|Левит|Лев|Числа|Чис|Второзаконие|Втор|Вт|"
+        r"Иисус[а]?\s+Навин[а]?|Нав|Судьи|Суд|Руфь|Руф|Царств|Цар|"
+        r"Паралипоменон|Пар|Ездра|Езд|Неемия|Неем|Есфирь|Есф|Иов|"
+        r"Екклесиаст|Еккл|Песн[иь]?\s+Песней|Песн|Иеремия|Иер|"
+        r"Плач\s+Иеремии|Плач|Иезекииль|Иез|Даниил|Дан|Осия|Ос|Иоиль|Иоил|"
+        r"Амос|Ам|Авдий|Авд|Иона|Ион|Михей|Мих|Наум|Аввакум|Авв|"
+        r"Софония|Соф|Аггей|Агг|Захария|Зах|Малахия|Мал|"
+        r"Деяния|Деян|Колоссянам|Кол|Тимофею|Тим|Титу|Тит|Филимону|Флм|"
+        r"Иуда|Иуды|Иуд|Откровение|Откр|Отк)\.?\s+"
+        r"\d+\s*:\s*\d+(?:\s*[–—-]\s*\d+)?", plain,
+    )
 
 
 def extract_scripture_ref_from_html(html: str) -> str:
@@ -122,7 +172,10 @@ def extract_scripture_ref_from_html(html: str) -> str:
     if m:
         return m.group(1).strip()
     m2 = re.search(r"<i>\s*\(([^)]+)\)\s*</i>", html or "", re.IGNORECASE)
-    return m2.group(1).strip() if m2 else ""
+    if m2:
+        return m2.group(1).strip()
+    refs = extract_scripture_refs(html)
+    return refs[0] if refs else ""
 
 
 def _extract_blockquote_plain_text(html: str) -> str:
@@ -192,7 +245,7 @@ def resolve_pulse_since(
     pulse_hours: Sequence[int],
 ) -> datetime:
     if last_run is not None:
-        return last_run.astimezone(MSK)
+        return max(last_run.astimezone(MSK), now_msk - timedelta(hours=36))
 
     hours = sorted(set(int(h) for h in pulse_hours))
     prev = [h for h in hours if h < slot_hour]
@@ -257,12 +310,12 @@ async def fetch_club_group_messages_since(
           AND m.created_at > $2::timestamptz
           {topic_filter}
           {exclude_sql}
-        ORDER BY m.created_at ASC
+        ORDER BY m.created_at DESC, m.id DESC
         LIMIT ${limit_ph}
     """
     async with pool.acquire() as conn:
         rows = await conn.fetch(sql, *args)
-    return [dict(r) for r in rows]
+    return [dict(r) for r in reversed(rows)]
 
 
 def _has_blockquote(html: str) -> bool:
@@ -304,7 +357,7 @@ async def generate_scripture_quote_html(
         if not safe or not _has_blockquote(safe) or len(safe) > 900:
             retry = RETRY_USER_SUFFIX_TOO_STRICT
             continue
-        if is_duplicate_pulse_quote(safe, recent):
+        if is_duplicate_pulse_quote(safe, recent, recent_plain=plain_history):
             logger.info(
                 "scripture_pulse: duplicate ref/text (attempt %s), retry",
                 attempt,

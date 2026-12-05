@@ -220,6 +220,7 @@ async def _llm_brief(
         prompt_tokens=res.prompt_tokens,
         completion_tokens=res.completion_tokens,
         latency_ms=res.latency_ms,
+        raw_usage=res.raw_usage,
         ok=res.ok,
         error_text=res.error,
     )

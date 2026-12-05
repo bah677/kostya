@@ -865,6 +865,7 @@ class ClubReportDailyCollector:
             p.cmp_day,
             p.report_date,
             p.is_current_month,
+            p.partial_amount,
             CASE
                 WHEN p.is_current_month THEN p.partial_amount
                 ELSE f.full_amount
@@ -1129,7 +1130,7 @@ class ClubReportDailyCollector:
         GROUP BY COALESCE(rk.name, COALESCE(fs.ref_key, 'БЕЗ РЕФЕРАЛКИ'))
         ORDER BY new_users DESC
         """
-        return await self._fetch_all(query)        
+        return await self._fetch_all(query)
 
 
     async def get_new_users_by_type_today(self) -> List[Dict[str, Any]]:
@@ -1226,4 +1227,4 @@ class ClubReportDailyCollector:
         GROUP BY COALESCE(rk.type, 'other')
         ORDER BY total_amount DESC
         """
-        return await self._fetch_all(query)        
+        return await self._fetch_all(query)

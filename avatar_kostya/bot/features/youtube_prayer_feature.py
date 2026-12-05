@@ -26,7 +26,7 @@ from aiogram.types import Message
 from bot.features.base import BaseFeature
 from bot.filters.private_only import PRIVATE_CHAT
 from config import config
-from youtube_prayer.langs import setting
+from youtube_prayer.langs import setting, shorts_edit_mode
 from youtube_prayer.pipeline import run_daily_youtube_prayer_pipeline
 
 logger = logging.getLogger(__name__)
@@ -212,6 +212,7 @@ class YoutubePrayerFeature(BaseFeature):
             for t in self._tasks
         ):
             return
+        self.log(f"Монтаж русских Shorts: {shorts_edit_mode('ru')}")
         h_hour, s_hour = _horiz_hour(), _shorts_hour()
         if h_hour == s_hour:
             self._tasks.append(

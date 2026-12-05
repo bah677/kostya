@@ -9,6 +9,8 @@ import time
 import uuid
 from typing import Any, Optional
 
+from ai_cost_events import record_speech
+
 import aiohttp
 
 from bot.services.prayer_ssml import prepare_prayer_for_engine
@@ -173,6 +175,8 @@ class SaluteSpeechTTS:
                     data=body.encode("utf-8"),
                     ssl=False,
                 ) as resp:
+                    if 200 <= resp.status < 300:
+                        record_speech("salute", "salutespeech", len(body), resp.headers)
                     raw = await resp.read()
                     if resp.status >= 400:
                         err = raw.decode("utf-8", errors="replace")[:500]

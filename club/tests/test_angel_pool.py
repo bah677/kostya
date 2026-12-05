@@ -103,5 +103,15 @@ class TestPickWinners:
         assert winners == [1, 2] or winners == [2, 1]
         assert len(winners) == 2
 
+    def test_earlier_windows_are_exhausted_before_later_ones(self):
+        candidates = [
+            AngelPoolCandidate(4, 20), AngelPoolCandidate(3, 5),
+            AngelPoolCandidate(1, 1), AngelPoolCandidate(2, 1),
+        ]
+        for seed in range(10):
+            winners = pick_angel_pool_winners(candidates, 3, {1: 100}, rng=random.Random(seed))
+            assert set(winners[:2]) == {1, 2}
+            assert winners[2] == 3
+
     def test_empty(self):
         assert pick_angel_pool_winners([], 3, {}) == []

@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from ai_cost_events import record_response
+
 import logging
 import os
 import re
 from typing import Optional
 
 from openai import AsyncOpenAI
+from openai_client.club_chat import ClubChatClient
 
 from bot.services.agent_datetime_context import prepend_datetime_context
 from bot.texts import ru_wish_board as wb_txt
@@ -49,14 +52,9 @@ async def generate_wish_button_title(
     client = llm_client
     if client is None:
         api_key = os.getenv("DEEPSEEK_API_KEY")
-        if not api_key:
+        if not api_key and not os.getenv("OPENAI_API_KEY"):
             return fallback
-        client = AsyncOpenAI(
-            api_key=api_key,
-            base_url="https://api.deepseek.com/v1",
-            timeout=20.0,
-            max_retries=1,
-        )
+        client = ClubChatClient(api_key=api_key, timeout=20.0)
 
     gtype = wb_txt.GIFT_TYPE_LABELS.get(gift_type or "", gift_type or "")
     user_block = (
@@ -73,6 +71,7 @@ async def generate_wish_button_title(
             temperature=0.4,
             max_tokens=64,
         )
+        record_response(response, CHAT_MODEL, "wish_title")
         raw = (response.choices[0].message.content or "").strip()
         title = _normalize_title(raw)
         return title if len(title) >= 3 else fallback

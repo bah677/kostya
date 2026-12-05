@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from typing import Any, Optional, Union
 
 from aiogram import Bot
@@ -18,6 +19,7 @@ from config import config
 logger = logging.getLogger(__name__)
 
 _ADMIN_HTML_CHUNK_LEN = 3800
+_UNAVAILABLE_TOPICS: dict[tuple, float] = {}
 
 
 def resolve_admin_service_thread_id() -> Optional[int]:
@@ -144,46 +146,41 @@ async def _send_admin_chunk_main_bot(
     if use_thread:
         kwargs["message_thread_id"] = thread_id
 
-    try:
-        msg = await bot.send_message(**kwargs)
-        return int(msg.message_id)
-    except Exception as e:
-        if is_topic_closed_error(e):
-            fallback_tid = None if use_thread else resolve_admin_service_thread_id()
-            if use_thread:
-                logger.warning(
-                    "Admin channel: топик %s закрыт (TOPIC_CLOSED), chunk %s/%s → общий чат",
-                    thread_id,
-                    chunk_no,
-                    chunk_total,
-                )
-                kwargs.pop("message_thread_id", None)
-                try:
-                    msg = await bot.send_message(**kwargs)
-                    return int(msg.message_id)
-                except Exception as e2:
-                    e = e2
-                    fallback_tid = resolve_admin_service_thread_id()
-            elif fallback_tid:
-                logger.warning(
-                    "Admin channel: General закрыт (TOPIC_CLOSED), chunk %s/%s → топик %s",
-                    chunk_no,
-                    chunk_total,
-                    fallback_tid,
-                )
-                kwargs["message_thread_id"] = fallback_tid
-                try:
-                    msg = await bot.send_message(**kwargs)
-                    return int(msg.message_id)
-                except Exception as e2:
-                    e = e2
-        logger.error(
-            "Admin channel send failed chunk %s/%s: %s",
-            chunk_no,
-            chunk_total,
-            format_exception(e),
-        )
-        return None
+    # Try the requested topic, General, then configured service topics. Missing
+    # and closed topics are permanent routing errors; other failures must not
+    # trigger retries that could duplicate a successfully accepted message.
+    candidates = [thread_id if use_thread else None, None,
+                  getattr(config, "BIBLIA_REPORT_THREAD_ID", 0),
+                  config.PAYMENT_THREAD_ID, config.SUPPORT_THREAD_ID]
+    tried = set()
+    for candidate in candidates:
+        tid = int(candidate) if candidate and int(candidate) > 0 else None
+        if tid in tried:
+            continue
+        tried.add(tid)
+        topic_key = (getattr(bot, 'id', None), str(cid), tid)
+        if _UNAVAILABLE_TOPICS.get(topic_key, 0) > time.monotonic():
+            continue
+        kwargs.pop("message_thread_id", None)
+        if tid is not None:
+            kwargs["message_thread_id"] = tid
+        try:
+            msg = await bot.send_message(**kwargs)
+            return int(msg.message_id)
+        except Exception as e:
+            missing = "message thread not found" in str(e).lower()
+            if is_topic_closed_error(e) or missing:
+                if topic_key[0] is not None:
+                    _UNAVAILABLE_TOPICS[topic_key] = time.monotonic() + (3600 if missing else 60)
+                logger.warning("Admin topic %s unavailable, trying fallback: %s",
+                               tid, format_exception(e))
+                continue
+            logger.error("Admin channel send failed chunk %s/%s: %s",
+                         chunk_no, chunk_total, format_exception(e))
+            return None
+    logger.error("Admin channel has no available topic, chunk %s/%s",
+                 chunk_no, chunk_total)
+    return None
 
 
 async def edit_admin_channel_message(

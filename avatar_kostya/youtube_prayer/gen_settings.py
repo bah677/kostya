@@ -141,11 +141,15 @@ FIELDS: List[Field] = [
            ("bright", "какой хочется быть"))),
 
     # — русский канал —
+    Field("YT_SHORTS_EDIT_MODE", "Монтаж молитв",
+          "Выбранный монтаж применяется ко всей русской партии со следующего запуска.",
+          "choice", "Русский канал", "legacy",
+          (("story_v3", "Сюжетный монтаж · крупные титры"), ("legacy", "Прежний монтаж"))),
     Field("YT_SHORTS_COUNT", "Молитв за ночь",
           "Короткие вертикальные молитвы. Предел 12.",
           "number", "Русский канал", "5"),
     Field("YT_PRAYER_CAST_COUNT", "Из них с героями",
-          "Первые N роликов пачки собираются из банка кадров, остальные стоком.",
+          "Только для прежнего монтажа. Столько роликов берут кадры из банка героев.",
           "number", "Русский канал", "0"),
     Field("YT_SHORTS_YOUTUBE_PREMIERE_HOURS_MSK", "Часы премьер молитв",
           "По Москве, через запятую.",
@@ -283,7 +287,10 @@ def plan() -> Dict[str, Any]:
         bits = []
         if count:
             word = _plural(count, "молитва", "молитвы", "молитв")
-            bits.append(f"{count} {word}" + (f", {cast} с героями" if cast else ""))
+            if k_count == "YT_SHORTS_COUNT" and vals.get("YT_SHORTS_EDIT_MODE") == "story_v3":
+                bits.append(f"{count} {word} с сюжетным монтажом")
+            else:
+                bits.append(f"{count} {word}" + (f", {cast} с героями" if cast else ""))
         if talks:
             word = _plural(talks, "разговорный", "разговорных", "разговорных")
             bits.append(f"{talks} {word}")

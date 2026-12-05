@@ -1,0 +1,7 @@
+[Unit]
+Description=Publish due Reels for lubyashieboga
+[Service]
+Type=oneshot
+UMask=0077
+EnvironmentFile=%h/.config/instagram-lubyashieboga/publisher.env
+ExecStart=/usr/bin/python3 ${PRAYER_PUBLISH_SCRIPT}

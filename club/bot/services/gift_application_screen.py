@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from ai_cost_events import record_response
+
 import logging
 import os
 import re
 from typing import Any, Dict, List, Optional
 
-from openai import AsyncOpenAI
+from openai_client.club_chat import ClubChatClient
 
 from bot.utils.admin_channel import send_admin_html_message
 from config import config
@@ -88,16 +90,11 @@ def _parse_screen_json(raw: str) -> Optional[Dict[str, Any]]:
 
 async def _call_screen_llm(q1: str, q2: str) -> Optional[Dict[str, Any]]:
     api_key = os.getenv("DEEPSEEK_API_KEY")
-    if not api_key:
-        logger.warning("gift screen: no DEEPSEEK_API_KEY")
+    if not api_key and not os.getenv("OPENAI_API_KEY"):
+        logger.warning("gift screen: no chat provider configured")
         return None
     model = getattr(config, "CHAT_MODEL", None) or "deepseek-v4-flash"
-    client = AsyncOpenAI(
-        api_key=api_key,
-        base_url="https://api.deepseek.com/v1",
-        timeout=45.0,
-        max_retries=0,
-    )
+    client = ClubChatClient(api_key=api_key, timeout=45.0)
     prompt = SCREEN_PROMPT.format(
         q1_about=(q1 or "")[:2000],
         q2_why=(q2 or "")[:2000],
@@ -109,6 +106,7 @@ async def _call_screen_llm(q1: str, q2: str) -> Optional[Dict[str, Any]]:
             temperature=0.1,
             max_tokens=300,
         )
+        record_response(response, model, "gift_application_screen")
         raw = (response.choices[0].message.content or "").strip()
         return _parse_screen_json(raw)
     except Exception as e:

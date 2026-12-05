@@ -13,6 +13,7 @@ from openai import AsyncOpenAI
 from bot.services.agent_datetime_context import prepend_datetime_context
 from bot.texts.prompts.member_goals_extract import GOALS_EXTRACT_SYSTEM
 from config import config
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 logger = logging.getLogger(__name__)
@@ -40,12 +41,14 @@ def _history_user_snippet(history: Optional[List[Dict[str, Any]]], *, max_msgs: 
     return "\n".join(lines)
 
 
-async def _log_llm(user_storage, user_id: int, usage) -> None:
+async def _log_llm(user_storage, user_id: int, response) -> None:
+    provider, model = completion_route(response, CHAT_MODEL)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
-        model=CHAT_MODEL,
+        provider=provider,
+        model=model,
         usage=usage,
         request_kind="member_goals_extract",
         request_id=request_id,
@@ -54,15 +57,15 @@ async def _log_llm(user_storage, user_id: int, usage) -> None:
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{CHAT_MODEL}_member_goals_extract",
+        event_type=f"{provider}_{model}_member_goals_extract",
         data={
             "request_id": request_id,
-            "model": CHAT_MODEL,
+            "model": model,
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "total_tokens": tt,
         },
-        source="deepseek",
+        source=provider,
         outcome="success",
     )
 
@@ -107,8 +110,9 @@ async def extract_and_append_member_goals(
             ],
             temperature=0.1,
             max_tokens=300,
+            extra_body={"thinking": {"type": "disabled"}},
         )
-        await _log_llm(user_storage, user_id, resp.usage)
+        await _log_llm(user_storage, user_id, resp)
         data = json.loads(_strip_json_fence(resp.choices[0].message.content or ""))
     except Exception as e:
         logger.warning("goals extract uid=%s: %s", user_id, e)

@@ -81,15 +81,10 @@ class TelegramBot(TelegramBotApp):
         followup_feature.set_rag_stack(self.rag_stack)
         _ds_key = (getattr(config, "DEEPSEEK_API_KEY", None) or "").strip()
         _shared_llm = None
-        if _ds_key:
-            from openai import AsyncOpenAI
+        if config.chat_ai_available:
+            from openai_client.club_chat import ClubChatClient
 
-            _shared_llm = AsyncOpenAI(
-                api_key=_ds_key,
-                base_url="https://api.deepseek.com/v1",
-                timeout=60.0,
-                max_retries=2,
-            )
+            _shared_llm = ClubChatClient(api_key=_ds_key, timeout=60.0)
             followup_feature.set_llm_client(_shared_llm)
 
         onboarding_feature = OnboardingFeature(
@@ -280,8 +275,8 @@ class TelegramBot(TelegramBotApp):
             legal_consent_feature,
             payment_feature,
             auto_react_feature,
-            club_group_feature,
             club_schedule_feature,
+            club_group_feature,
             club_digest_feature,
             club_scripture_pulse_feature,
             club_outreach_dm_feature,

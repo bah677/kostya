@@ -12,7 +12,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-from openai import AsyncOpenAI  # ← AsyncOpenAI, не OpenAI!
+from openai_client.club_chat import ClubChatClient, completion_route
 
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 from bot.utils.telegram_html import filter_concrete_quick_reply_choices
@@ -55,13 +55,7 @@ class AgentsClient:
         self.rag_stack = rag_stack
         self._use_static_system_prompt = system_prompt_override is not None
 
-        # Клиент DeepSeek — асинхронный
-        self.client = AsyncOpenAI(  # ← AsyncOpenAI
-            api_key=os.getenv("DEEPSEEK_API_KEY"),
-            base_url="https://api.deepseek.com/v1",
-            timeout=30.0,
-            max_retries=2
-        )
+        self.client = ClubChatClient(api_key=os.getenv("DEEPSEEK_API_KEY"), timeout=30.0)
 
         if system_prompt_override is not None:
             self.club_knowledge = ""
@@ -289,22 +283,21 @@ class AgentsClient:
                 user_id, len(messages), len(history),
             )
 
-            response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=self.CHAT_MODEL,
-                    messages=messages,
-                    temperature=0.7,
-                    max_tokens=2048,
-                ),
+            response = await self.client.chat.completions.create(
+                model=self.CHAT_MODEL,
+                messages=messages,
+                temperature=0.7,
+                max_tokens=2048,
                 timeout=25.0,
             )
 
+            provider, model = completion_route(response, self.CHAT_MODEL)
             usage = getattr(response, "usage", None)
             request_id = str(uuid.uuid4())
             await self.user_storage.log_llm_completion_usage(
                 user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=usage,
                 request_kind="chat_completion",
                 request_id=request_id,
@@ -313,16 +306,16 @@ class AgentsClient:
             await self.user_storage.log_interaction(
                 user_id=user_id,
                 event_category="llm",
-                event_type=f"deepseek_{self.CHAT_MODEL}_chat_completion",
+                event_type=f"{provider}_{model}_chat_completion",
                 data={
-                    "provider": "deepseek",
+                    "provider": provider,
                     "request_id": request_id,
-                    "model": self.CHAT_MODEL,
+                    "model": model,
                     "prompt_tokens": pt,
                     "completion_tokens": ct,
                     "total_tokens": tt,
                 },
-                source="deepseek",
+                source=provider,
                 outcome="success",
             )
 
@@ -368,19 +361,17 @@ class AgentsClient:
             return []
 
         try:
-            response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=self.CHAT_MODEL,
-                    messages=[
-                        {"role": "system", "content": prepend_datetime_context(QUICK_REPLY_EXTRACTOR_SYSTEM)},
-                        {
-                            "role": "user",
-                            "content": f"{QUICK_REPLY_USER_PREFIX}\n\n{trimmed[:6000]}",
-                        },
-                    ],
-                    temperature=0.2,
-                    max_tokens=256,
-                ),
+            response = await self.client.chat.completions.create(
+                model=self.CHAT_MODEL,
+                messages=[
+                    {"role": "system", "content": prepend_datetime_context(QUICK_REPLY_EXTRACTOR_SYSTEM)},
+                    {
+                        "role": "user",
+                        "content": f"{QUICK_REPLY_USER_PREFIX}\n\n{trimmed[:6000]}",
+                    },
+                ],
+                temperature=0.2,
+                max_tokens=256,
                 timeout=12.0,
             )
             raw = (response.choices[0].message.content or "").strip()
@@ -405,12 +396,13 @@ class AgentsClient:
 
             out = filter_concrete_quick_reply_choices(out)
 
+            provider, model = completion_route(response, self.CHAT_MODEL)
             usage = getattr(response, "usage", None)
             request_id = str(uuid.uuid4())
             await self.user_storage.log_llm_completion_usage(
                 user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=usage,
                 request_kind="quick_reply_extract",
                 request_id=request_id,
@@ -419,17 +411,17 @@ class AgentsClient:
             await self.user_storage.log_interaction(
                 user_id=user_id,
                 event_category="llm",
-                event_type=f"deepseek_{self.CHAT_MODEL}_quick_reply_extract",
+                event_type=f"{provider}_{model}_quick_reply_extract",
                 data={
-                    "provider": "deepseek",
+                    "provider": provider,
                     "request_id": request_id,
-                    "model": self.CHAT_MODEL,
+                    "model": model,
                     "prompt_tokens": pt,
                     "completion_tokens": ct,
                     "total_tokens": tt,
                     "choices_n": len(out),
                 },
-                source="deepseek",
+                source=provider,
                 outcome="success",
             )
             return out
@@ -456,26 +448,25 @@ class AgentsClient:
     ) -> Optional[str]:
         """Один изолированный запрос к DeepSeek без истории из БД."""
         try:
-            response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=self.CHAT_MODEL,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_content},
-                    ],
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                ),
+            response = await self.client.chat.completions.create(
+                model=self.CHAT_MODEL,
+                messages=[
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": user_content},
+                ],
+                temperature=temperature,
+                max_tokens=max_tokens,
                 timeout=60.0,
             )
+            provider, model = completion_route(response, self.CHAT_MODEL)
             usage = getattr(response, "usage", None)
             request_id = str(uuid.uuid4())
             choice = response.choices[0] if response.choices else None
             reply_text = (choice.message.content or "").strip() if choice else ""
             await self.user_storage.log_llm_completion_usage(
                 user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=usage,
                 request_kind=request_kind,
                 request_id=request_id,

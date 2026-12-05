@@ -8,6 +8,7 @@ from datetime import date, datetime, time, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
+from bot.services.donation_marathon_progress import progress_bar
 from bot.services.metrics_snapshot_storage import MetricsSnapshotStorage
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,24 @@ def _format_top_referrers(rows: list[dict[str, Any]]) -> str:
         label = f"{fn} @{html.escape(un)}" if un else fn
         lines.append(f"      – {label} (<code>{rid}</code>): {invites:,}")
     return "\n" + "\n".join(lines)
+
+
+def format_donation_histogram(rows: list[dict[str, Any]], report_day: date) -> str:
+    lines = ["<b>За месяц</b>"]
+    if not rows:
+        return "\n".join(lines + ["Пожертвований пока нет.", "", "<b>Всего за всё время · 0 ₽</b>"])
+    peak = max(row["partial_amount"] for row in rows)
+    current = rows[0]["partial_amount"]
+    lines.append(f"С 1-го по {report_day.day}-е число каждого месяца")
+    for row in rows:
+        amount = row["partial_amount"]
+        month = row["month_start"]
+        delta = "" if month == report_day.replace(day=1) else f" · Δ {_format_rub_delta(current - amount)}"
+        bar = progress_bar(amount, peak)
+        lines.append(f"<code>{month:%Y-%m} {bar}</code> <b>{_format_rub(amount)} ₽</b>{delta}")
+    total = sum(row["total_amount"] for row in rows)
+    lines.extend(["", f"<b>Всего за всё время · {_format_rub(total)} ₽</b>"])
+    return "\n".join(lines)
 
 
 def _format_donations_revenue_by_month(
@@ -602,32 +621,29 @@ class BibliaDailyReportCollector:
         Выручка донатов по календарным месяцам (MSK), новые сверху.
         partial_amount — сумма с 1-го по report_day.day (включительно) внутри месяца.
         """
-        compare_day = report_day.day
-        rows = await self._fetch(
+        return await self._fetch(
             f"""
-            SELECT
-                (date_trunc(
-                    'month',
-                    created_at AT TIME ZONE 'Europe/Moscow'
-                ))::date AS month_start,
-                COALESCE(SUM(amount_rub), 0)::float AS total_amount,
-                COUNT(*)::int AS donation_count,
-                COALESCE(SUM(amount_rub) FILTER (
-                    WHERE EXTRACT(
-                        DAY FROM created_at AT TIME ZONE 'Europe/Moscow'
-                    ) <= $1
-                ), 0)::float AS partial_amount
-            FROM payments
-            WHERE status = 'succeeded'
-              AND order_id IS NULL
-              AND amount_rub IS NOT NULL
-              {_EXCLUDED_DONORS_FILTER}
-            GROUP BY 1
-            ORDER BY 1 DESC
+            WITH donations AS (
+                SELECT (created_at AT TIME ZONE 'Europe/Moscow')::date AS paid_day, amount_rub
+                FROM payments
+                WHERE status = 'succeeded' AND order_id IS NULL AND amount_rub IS NOT NULL
+                  AND created_at < $2 {_EXCLUDED_DONORS_FILTER}
+            ), totals AS (
+                SELECT date_trunc('month', paid_day)::date AS month_start,
+                       SUM(amount_rub) AS total_amount, COUNT(*) AS donation_count,
+                       SUM(amount_rub) FILTER (WHERE EXTRACT(DAY FROM paid_day) <= $1) AS partial_amount
+                FROM donations GROUP BY 1
+            )
+            SELECT m::date AS month_start, COALESCE(t.total_amount, 0)::float AS total_amount,
+                   COALESCE(t.donation_count, 0) AS donation_count,
+                   COALESCE(t.partial_amount, 0)::float AS partial_amount
+            FROM generate_series((SELECT MIN(month_start) FROM totals)::timestamp,
+                                 $3::date::timestamp, interval '1 month') AS m
+            LEFT JOIN totals t ON t.month_start = m::date
+            ORDER BY m DESC
             """,
-            compare_day,
+            report_day.day, _msk_day_bounds(report_day)[1], report_day.replace(day=1),
         )
-        return rows
 
     async def get_unique_donors(self, period_start: datetime, period_end: datetime) -> int:
         return int(
@@ -768,7 +784,7 @@ class BibliaDailyReportCollector:
         просмотры», а «что привело людей» — обычно это разные ролики.
         """
         try:
-            async with self.pool.acquire() as conn:
+            async with self._pool.acquire() as conn:
                 rows = await conn.fetch(
                     """
                     SELECT start_source AS src, COUNT(*) AS people
@@ -835,6 +851,7 @@ class BibliaDailyReportCollector:
         self,
         *,
         save_snapshot: bool = True,
+        compact: bool = False,
         as_of: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
@@ -862,33 +879,6 @@ class BibliaDailyReportCollector:
         month_end = day_end
         users_30d_start = day_end - timedelta(days=30)
 
-        prev_month_day = report_day.replace(day=1) - timedelta(days=1)
-        prev2_month_day = prev_month_day.replace(day=1) - timedelta(days=1)
-
-        median_by_month = [
-            {
-                "label": _month_key(report_day),
-                "value": await self.get_median_questions_before_donation(
-                    period_start=month_start,
-                    period_end=month_end,
-                ),
-            },
-            {
-                "label": _month_key(prev_month_day),
-                "value": await self.get_median_questions_before_donation(
-                    period_start=_msk_month_start(prev_month_day),
-                    period_end=_msk_month_end_exclusive(prev_month_day),
-                ),
-            },
-            {
-                "label": _month_key(prev2_month_day),
-                "value": await self.get_median_questions_before_donation(
-                    period_start=_msk_month_start(prev2_month_day),
-                    period_end=_msk_month_end_exclusive(prev2_month_day),
-                ),
-            },
-        ]
-
         dau_stats = await self.get_dau_without_new(day_start, day_end)
         mau_stats = await self.get_mau_without_new(mau_start, day_end)
 
@@ -899,12 +889,6 @@ class BibliaDailyReportCollector:
 
         donations_count = await self.get_donations_count(day_start, day_end)
         unique_donors = await self.get_unique_donors(day_start, day_end)
-
-        referrals_referred = await self.get_referrals_unique_referred()
-        referrals_paid = await self.get_referrals_paid_referred()
-        referral_max_depth, referral_depth_dist = await self.get_referral_tree_stats()
-        prayer_day = await self.get_prayer_generation_stats(day_start, day_end)
-        prayer_30d = await self.get_prayer_generation_stats(users_30d_start, day_end)
 
         metrics: Dict[str, Any] = {
             "period": period,
@@ -923,48 +907,83 @@ class BibliaDailyReportCollector:
             "mau_returning_pct": mau_stats["pct_returning"],
             "messages": await self.get_messages_yesterday(day_start, day_end),
             "avg_messages_per_user": await self.get_avg_messages_per_user(day_start, day_end),
-            "voice_messages": await self.get_voice_messages_yesterday(day_start, day_end),
-            "unique_voice_users": await self.get_unique_voice_users_yesterday(day_start, day_end),
-            "prayer_generations_yesterday": prayer_day["generations_count"],
-            "prayer_unique_users_yesterday": prayer_day["unique_users"],
-            "prayer_generations_30d": prayer_30d["generations_count"],
-            "prayer_unique_users_30d": prayer_30d["unique_users"],
             "new_users_yesterday": await self.get_new_users(day_start, day_end),
             "new_users_30d": await self.get_new_users(users_30d_start, day_end),
             "new_referrals_yesterday": await self.get_new_referrals(day_start, day_end),
             "new_referrals_30d": await self.get_new_referrals(users_30d_start, day_end),
-            "referrals_total": await self.get_referrals_total(),
-            "referrals_unique_referrers": await self.get_referrals_unique_referrers(),
-            "referrals_unique_referred": referrals_referred,
-            "referrals_paid_referred": referrals_paid,
-            "referrals_paid_pct": (
-                round(referrals_paid * 100.0 / referrals_referred, 1)
-                if referrals_referred
-                else 0.0
-            ),
-            "referral_tree_max_depth": referral_max_depth,
-            "referral_tree_depth_distribution": referral_depth_dist,
-            "referral_top_referrers": await self.get_referral_top_referrers(5),
             "donations_yesterday": await self.get_donations_sum(day_start, day_end),
+            "donations_revenue_by_month": await self.get_donations_revenue_by_month(report_day),
             "donations_count": donations_count,
             "unique_donors": unique_donors,
             "donations_month_to_date": await self.get_donations_sum(month_start, month_end),
-            "donations_revenue_by_month": await self.get_donations_revenue_by_month(
-                report_day
-            ),
-            "median_questions_before_donation": await self.get_median_questions_before_donation(),
-            "median_questions_by_month": median_by_month,
-            "avg_donations_per_donor": await self.get_avg_donations_per_donor(),
-            "donor_donation_count_distribution": await self.get_donor_donation_count_distribution(),
             "donation_shows_yesterday": donation_daily["shows_yesterday"],
             "donation_clicks_yesterday": donation_daily["clicks_yesterday"],
             "donation_proposals_yesterday": donation_daily["proposals_yesterday"],
             "donation_buttons_shown": donation_daily["donation_buttons_shown"],
             "donation_button_clicks": donation_daily["donation_button_clicks"],
             "donation_proposals": donation_daily["donation_proposals"],
-            "users_never_mailed": await self.get_users_never_received_blessings(),
-            "start_sources_30d": await self.get_start_sources_30d(),
         }
+
+        if not compact:
+            prev_month_day = report_day.replace(day=1) - timedelta(days=1)
+            prev2_month_day = prev_month_day.replace(day=1) - timedelta(days=1)
+
+            median_by_month = [
+                {
+                    "label": _month_key(report_day),
+                    "value": await self.get_median_questions_before_donation(
+                        period_start=month_start,
+                        period_end=month_end,
+                    ),
+                },
+                {
+                    "label": _month_key(prev_month_day),
+                    "value": await self.get_median_questions_before_donation(
+                        period_start=_msk_month_start(prev_month_day),
+                        period_end=_msk_month_end_exclusive(prev_month_day),
+                    ),
+                },
+                {
+                    "label": _month_key(prev2_month_day),
+                    "value": await self.get_median_questions_before_donation(
+                        period_start=_msk_month_start(prev2_month_day),
+                        period_end=_msk_month_end_exclusive(prev2_month_day),
+                    ),
+                },
+            ]
+
+            referrals_referred = await self.get_referrals_unique_referred()
+            referrals_paid = await self.get_referrals_paid_referred()
+            referral_max_depth, referral_depth_dist = await self.get_referral_tree_stats()
+            prayer_day = await self.get_prayer_generation_stats(day_start, day_end)
+            prayer_30d = await self.get_prayer_generation_stats(users_30d_start, day_end)
+
+            metrics.update({
+                "voice_messages": await self.get_voice_messages_yesterday(day_start, day_end),
+                "unique_voice_users": await self.get_unique_voice_users_yesterday(day_start, day_end),
+                "prayer_generations_yesterday": prayer_day["generations_count"],
+                "prayer_unique_users_yesterday": prayer_day["unique_users"],
+                "prayer_generations_30d": prayer_30d["generations_count"],
+                "prayer_unique_users_30d": prayer_30d["unique_users"],
+                "referrals_total": await self.get_referrals_total(),
+                "referrals_unique_referrers": await self.get_referrals_unique_referrers(),
+                "referrals_unique_referred": referrals_referred,
+                "referrals_paid_referred": referrals_paid,
+                "referrals_paid_pct": (
+                    round(referrals_paid * 100.0 / referrals_referred, 1)
+                    if referrals_referred
+                    else 0.0
+                ),
+                "referral_tree_max_depth": referral_max_depth,
+                "referral_tree_depth_distribution": referral_depth_dist,
+                "referral_top_referrers": await self.get_referral_top_referrers(5),
+                "median_questions_before_donation": await self.get_median_questions_before_donation(),
+                "median_questions_by_month": median_by_month,
+                "avg_donations_per_donor": await self.get_avg_donations_per_donor(),
+                "donor_donation_count_distribution": await self.get_donor_donation_count_distribution(),
+                "users_never_mailed": await self.get_users_never_received_blessings(),
+                "start_sources_30d": await self.get_start_sources_30d(),
+            })
 
         clicks = metrics["donation_clicks_yesterday"]
         metrics["donation_conversion"] = (
@@ -972,14 +991,7 @@ class BibliaDailyReportCollector:
         )
 
         if save_snapshot:
-            snap_day = None
-            raw_day = metrics.get("report_day")
-            if raw_day:
-                try:
-                    snap_day = date.fromisoformat(str(raw_day))
-                except ValueError:
-                    snap_day = None
-            await self._snapshots.save_snapshot(metrics, snapshot_date=snap_day)
+            await self._snapshots.save_snapshot(metrics, snapshot_date=report_day)
         return metrics
 
     @staticmethod

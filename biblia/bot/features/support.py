@@ -264,9 +264,10 @@ class SupportFeature(BaseFeature):
             f"🆔 <b>User ID:</b> <code>{user_id}</code>\n"
             f"⏰ <b>Создан:</b> {datetime.now().strftime('%d.%m.%Y %H:%M')}\n\n"
             f"💬 <b>Сообщение:</b>\n{esc_msg}\n\n"
-            f"<i>Reply на это сообщение — свой ответ. "
-            f"Через минуту придёт 🤖 черновик ИИ (можно отправить или поправить reply).</i>"
+            "<i>Reply на это сообщение — свой ответ.</i>"
         )
+        if not is_feedback and config.SUPPORT_AI_DRAFT_ENABLED:
+            notification_text += "\n<i>Через минуту придёт 🤖 черновик ИИ.</i>"
 
         try:
             thread_id = (
@@ -628,6 +629,9 @@ class SupportFeature(BaseFeature):
         action = action.strip().lower()
 
         if action == "rg":
+            if not config.SUPPORT_AI_DRAFT_ENABLED:
+                await query.answer("ИИ-черновики отключены.", show_alert=True)
+                return
             await query.answer("Перегенерирую…")
             if query.message:
                 await edit_admin_channel_message(

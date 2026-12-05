@@ -6,10 +6,7 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
-from bot.services.deepseek_churn_analysis import (
-    DEEPSEEK_API_URL,
-    DEFAULT_MODEL,
-)
+from bot.services.deepseek_churn_analysis import DEFAULT_MODEL
 from bot.texts.prompts.report_daily import (
     GROUP_DAY_SYSTEM,
     LEAD_DIALOGS_SYSTEM,
@@ -17,7 +14,8 @@ from bot.texts.prompts.report_daily import (
     lead_dialogs_user_content,
 )
 
-import httpx
+from ai_cost_events import record_response
+from openai_client.club_chat import ClubChatClient
 
 logger = logging.getLogger(__name__)
 
@@ -42,19 +40,11 @@ async def _chat(
     }
     if max_tokens is not None:
         payload["max_tokens"] = max_tokens
-    headers = {
-        "Authorization": f"Bearer {api_key}",
-        "Content-Type": "application/json",
-    }
     try:
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
-            r = await client.post(DEEPSEEK_API_URL, json=payload, headers=headers)
-            r.raise_for_status()
-            data = r.json()
-        choices = data.get("choices") or []
-        if not choices:
-            return None
-        return (choices[0].get("message") or {}).get("content") or None
+        client = ClubChatClient(api_key=api_key, timeout=timeout_sec)
+        response = await client.create(**payload)
+        record_response(response, model, "group_report")
+        return response.choices[0].message.content
     except Exception as e:
         logger.warning("daily report deepseek failed: %s", e)
         return None

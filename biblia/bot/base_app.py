@@ -11,6 +11,7 @@ from asyncio import Lock, Queue
 from typing import Dict, Optional, Set
 
 from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -22,10 +23,11 @@ from bot.middleware.access_control import AccessControlMiddleware
 from bot.middleware.group_chat_hygiene import GroupChatHygieneMiddleware
 from bot.middleware.inbound_logging import InboundLoggingMiddleware
 from bot.middleware.outgoing_logging import OutgoingLoggingMiddleware
+from bot.middleware.spam_protection import SpamProtectionMiddleware
+from bot.services.spam_guard import MAX_PENDING_MESSAGES, SpamGuard
 from bot.payments.payment_checker import PaymentChecker
 from bot.payments.subscription_checker import SubscriptionChecker
 from bot.payments.yookassa_service import YooKassaService
-from config import config
 from config import config
 from openai_client.assistant import OpenAIClient
 from storage.user_storage import UserStorage
@@ -64,6 +66,9 @@ class TelegramBotApp:
         self.processing_users: Set[int] = set()
         self._queues_guard: Lock = Lock()
         self._worker_tasks: Set[asyncio.Task] = set()
+        self._workers_by_user: Dict[int, asyncio.Task] = {}
+        self._requests_by_user: Dict[int, Set[asyncio.Task]] = {}
+        self.spam_guard = SpamGuard()
 
     def _register_all_components(self) -> None:
         self._register_features()
@@ -94,18 +99,61 @@ class TelegramBotApp:
     def _spawn_worker(self, user_id: int) -> None:
         task = asyncio.create_task(self._process_user_messages(user_id))
         self._worker_tasks.add(task)
+        self._workers_by_user[user_id] = task
         task.add_done_callback(self._worker_tasks.discard)
 
-    async def add_to_queue(self, user_id: int, message_data: dict) -> None:
+    async def stop_user_processing(self, user_id: int) -> int:
+        """Cancel only this user's work and discard their pending requests."""
+        async with self._queues_guard:
+            queue = self.user_queues.get(user_id)
+            dropped = 0
+            if queue is not None:
+                while not queue.empty():
+                    queue.get_nowait()
+                    queue.task_done()
+                    dropped += 1
+            task = self._workers_by_user.get(user_id)
+            tasks = set(self._requests_by_user.get(user_id, set()))
+            if task is not None:
+                tasks.add(task)
+            tasks.discard(asyncio.current_task())
+            for pending in tasks:
+                pending.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        if task is not None and task is not asyncio.current_task():
+            # A task cancelled before its first timeslice never enters the
+            # worker's finally block. Do not leave a permanently stuck user.
+            async with self._queues_guard:
+                if self._workers_by_user.get(user_id) is task:
+                    self._workers_by_user.pop(user_id, None)
+                    self.processing_users.discard(user_id)
+                    self.user_queues.pop(user_id, None)
+                    self.user_locks.pop(user_id, None)
+        return dropped
+
+    async def add_to_queue(self, user_id: int, message_data: dict) -> bool:
+        if self.spam_guard.blocked(user_id):
+            return False
         async with self._queues_guard:
             queue = self._get_user_queue(user_id)
-            await queue.put(message_data)
-            need_spawn = user_id not in self.processing_users
-            if need_spawn:
-                self.processing_users.add(user_id)
-
+            if queue.qsize() >= MAX_PENDING_MESSAGES:
+                self.spam_guard.suspend(user_id)
+                overflow = True
+                need_spawn = False
+            else:
+                overflow = False
+                queue.put_nowait(message_data)
+                need_spawn = user_id not in self.processing_users
+                if need_spawn:
+                    self.processing_users.add(user_id)
+        if overflow:
+            await self.stop_user_processing(user_id)
+            logger.warning('Anti-spam queue overflow user=%s; work cancelled', user_id)
+            return False
         if need_spawn:
             self._spawn_worker(user_id)
+        return True
 
     async def _process_user_messages(self, user_id: int) -> None:
         queue = self.user_queues.get(user_id)
@@ -141,6 +189,12 @@ class TelegramBotApp:
                 logger.info("🔄 Recovered state for user=%s: %s", user_id, current_state)
 
                 try:
+                    # A ban or Telegram block may happen after enqueueing.
+                    # Never pay for the rest of that user's backlog.
+                    user = await self.user_storage.get_user(user_id)
+                    if not user or user.get('is_banned') or not user.get('is_active', True) or self.spam_guard.blocked(user_id):
+                        await self.stop_user_processing(user_id)
+                        break
                     await route_message_to_feature(
                         message=message,
                         state=state,
@@ -148,6 +202,12 @@ class TelegramBotApp:
                         message_id=message_id,
                         feature_manager=self.feature_manager,
                     )
+                except TelegramForbiddenError:
+                    self.spam_guard.suspend(user_id)
+                    await self.user_storage.deactivate_user(user_id)
+                    await self.stop_user_processing(user_id)
+                    logger.info('Blocked Telegram recipient user=%s; queue cleared', user_id)
+                    break
                 except Exception as e:
                     logger.error(
                         "❌ Error routing message for user_id=%s: %s", user_id, e
@@ -158,6 +218,8 @@ class TelegramBotApp:
         finally:
             need_respawn = False
             async with self._queues_guard:
+                if self._workers_by_user.get(user_id) is asyncio.current_task():
+                    self._workers_by_user.pop(user_id, None)
                 self.processing_users.discard(user_id)
                 live_queue = self.user_queues.get(user_id)
                 if live_queue is not None and not live_queue.empty():
@@ -265,6 +327,8 @@ class TelegramBotApp:
 
             self.message_copier = MessageCopier(self.user_storage)
             self.interaction_logger = InteractionLogger(self.user_storage)
+
+            self.dp.update.middleware(SpamProtectionMiddleware(self))
 
             if config.CLUB_GROUP_ID:
                 self.dp.update.middleware(

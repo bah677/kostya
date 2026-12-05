@@ -458,63 +458,21 @@ class PaidOrderFulfillment:
         duration_days: int,
         rub_amount: float,
     ) -> None:
-        from bot.services.angel_pool_service import (
-            candidates_from_rows,
-            pick_angel_pool_winners,
-        )
         from bot.services import wish_board_notify as wb_notify
         from bot.texts import ru_angel_pool as ap_txt
 
         donor_id = int(order["user_id"])
         order_id = int(order["id"])
         payment_id = int(payment["id"])
-        requested_slots = int(order.get("angel_pool_slots") or 0)
-
-        if await self.user_storage.angel_pool_recipients_exist_for_order(order_id):
-            logger.info(
-                "ℹ️ Angel pool already delivered for order_id=%s, skip",
-                order_id,
-            )
+        batch = await self.user_storage.grant_angel_pool_order(order_id, payment_id)
+        if batch is None:
             return
 
-        eligible_rows = await self.user_storage.get_angel_pool_eligible_members(
-            exclude_user_id=donor_id,
-        )
-        candidates = candidates_from_rows(eligible_rows)
-        user_ids = [c.user_id for c in candidates]
-        prior_wins = await self.user_storage.count_prior_angel_pool_wins(user_ids)
-        winner_ids = pick_angel_pool_winners(
-            candidates,
-            requested_slots,
-            prior_wins,
-        )
-
+        requested_slots = batch.target
+        winner_ids = [*batch.previous, *batch.granted]
+        delivered = len(winner_ids)
         duration_label = order.get("tariff_name") or f"{duration_days} дн."
-        delivered = 0
-
-        for recipient_id in winner_ids:
-            recipient_license = await self.user_storage.get_user_active_license(
-                recipient_id
-            )
-            now = datetime.now()
-            if (
-                recipient_license
-                and recipient_license.get("expires_at")
-                and recipient_license["expires_at"] > now
-            ):
-                base_date = recipient_license["expires_at"]
-            else:
-                base_date = now
-
-            new_expiry = base_date + timedelta(days=duration_days)
-            await self.user_storage.create_or_extend_license(
-                user_id=recipient_id,
-                order_id=order_id,
-                expires_at=new_expiry,
-                audit_source="angel_pool",
-                audit_payment_id=payment_id,
-                audit_order_id=order_id,
-            )
+        for recipient_id, new_expiry in batch.granted.items():
             expires_str = new_expiry.strftime("%d.%m.%Y")
             try:
                 await self.bot.send_message(
@@ -529,14 +487,6 @@ class PaidOrderFulfillment:
                 logger.error(
                     "angel pool recipient notify uid=%s: %s", recipient_id, e
                 )
-            delivered += 1
-
-        await self.user_storage.record_angel_pool_recipients(
-            order_id=order_id,
-            payment_id=payment_id,
-            donor_user_id=donor_id,
-            recipient_user_ids=winner_ids,
-        )
 
         cur = (order.get("currency") or "RUB").upper()
         cur_label = ap_txt.currency_label(cur)
@@ -588,6 +538,8 @@ class PaidOrderFulfillment:
                     amount=amount_fmt,
                     currency_label=cur_label,
                     count=delivered,
+                    previous_count=len(batch.previous),
+                    order_id=order_id,
                 )
             except Exception as e:
                 logger.error(

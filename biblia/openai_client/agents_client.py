@@ -31,8 +31,10 @@ class ChatCompleteResult:
     finish_reason: Optional[str] = None
     completion_tokens: Optional[int] = None
     reasoning_tokens: Optional[int] = None
+    provider: str = "deepseek"
 
 # Таймауты DeepSeek: HTTP-клиент не должен быть короче asyncio.wait_for на запрос.
+CRISIS_PROVIDER_TIMEOUT_SEC = 4.0
 _DEEPSEEK_HTTP_TIMEOUT_SEC = 150.0
 _DEEPSEEK_CHAT_WAIT_SEC = 120.0
 _DEEPSEEK_HTML_FORMAT_WAIT_SEC = 120.0
@@ -108,6 +110,50 @@ def _message_text(message) -> str:
     if message is None:
         return ""
     return (getattr(message, "content", None) or "").strip()
+
+
+def _openai_chat_model() -> str:
+    return (os.getenv("OPENAI_CHAT_MODEL") or "").strip() or "gpt-4o-mini"
+
+
+async def _openai_completion(*, timeout=90.0, **kwargs):
+    async with AsyncOpenAI(api_key=os.getenv("OPENAI_API_KEY"), timeout=timeout) as client:
+        return await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=timeout)
+
+
+async def request_with_fallback(
+    client, *, model, messages, temperature, max_tokens, request_kind, user_id,
+    timeout=_DEEPSEEK_CHAT_WAIT_SEC, deepseek_options=None, force_openai=False,
+    user_storage=None,
+):
+    """Run a bounded primary request and keep provider-only options out of the fallback."""
+    common = dict(messages=messages, temperature=temperature, max_tokens=max_tokens)
+    if not force_openai:
+        try:
+            response = await asyncio.wait_for(
+                client.chat.completions.create(model=model, **common, **(deepseek_options or {})),
+                timeout=timeout,
+            )
+        except Exception as exc:
+            logger.warning("DeepSeek failed kind=%s user=%s: %r", request_kind, user_id, exc)
+        else:
+            choice = response.choices[0] if response.choices else None
+            if _message_text(choice.message if choice else None):
+                return response, "deepseek", model
+            logger.warning("DeepSeek empty kind=%s user=%s", request_kind, user_id)
+            if user_storage is not None:
+                try:
+                    await user_storage.log_llm_completion_usage(
+                        user_id=user_id, provider="deepseek", model=model,
+                        usage=getattr(response, "usage", None), request_kind=request_kind,
+                        request_id=str(uuid.uuid4()),
+                    )
+                except Exception:
+                    logger.exception("Could not record empty DeepSeek completion")
+    model = _openai_chat_model()
+    logger.info("OpenAI fallback kind=%s user=%s", request_kind, user_id)
+    response = await _openai_completion(model=model, timeout=min(timeout, 90.0), **common)
+    return response, "openai", model
 
 
 def _format_context_tail(history: List[dict], *, max_turns: int = 8, max_chars_per: int = 1200) -> str:
@@ -302,29 +348,23 @@ class AgentsClient:
 
     async def crisis_classify(self, text: str) -> str:
         """Дешёвый классификатор crisis/ok (request_kind=crisis_classifier)."""
-        resp = await asyncio.wait_for(
-            self.client.chat.completions.create(
-                model=self.CHAT_MODEL,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Ты классификатор. Определи, находится ли человек в остром кризисе.\n"
-                            "Ответь ровно одним словом: crisis или ok."
-                        ),
-                    },
-                    {"role": "user", "content": (text or "")[:2000]},
-                ],
-                temperature=0,
-                max_tokens=3,
-            ),
-            timeout=4.0,
+        resp, provider, model = await request_with_fallback(
+            self.client, model=self.CHAT_MODEL,
+            messages=[
+                {"role": "system", "content": (
+                    "Ты классификатор. Определи, находится ли человек в остром кризисе.\n"
+                    "Ответь ровно одним словом: crisis или ok."
+                )},
+                {"role": "user", "content": (text or "")[:2000]},
+            ],
+            temperature=0, max_tokens=3, timeout=CRISIS_PROVIDER_TIMEOUT_SEC,
+            user_id=0, request_kind="crisis_classifier", user_storage=self.user_storage,
         )
         try:
             await self.user_storage.log_llm_completion_usage(
                 user_id=0,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=getattr(resp, "usage", None),
                 request_kind="crisis_classifier",
                 request_id=str(uuid.uuid4()),
@@ -337,6 +377,19 @@ class AgentsClient:
             content = (choice.message.content or "").strip()
         return content.lower().split()[0] if content else ""
 
+    async def run_with_fallback(self, user_message: str, user_id: int) -> tuple[Optional[str], bool]:
+        """Для кнопок и фоновой очереди: одна попытка DeepSeek, затем OpenAI."""
+        try:
+            reply = await asyncio.wait_for(
+                self.run(user_message, user_id), timeout=_DEEPSEEK_CHAT_WAIT_SEC
+            )
+            if reply and reply.strip():
+                return reply, False
+        except Exception as exc:
+            logger.warning("DeepSeek chat unavailable user=%s: %r", user_id, exc)
+        logger.info("Switching chat to OpenAI user=%s", user_id)
+        return await self.run_openai_fallback(user_message, user_id), True
+
     async def run_openai_fallback(
         self, user_message: str, user_id: int
     ) -> Optional[str]:
@@ -347,10 +400,11 @@ class AgentsClient:
         api_key = (os.getenv("OPENAI_API_KEY") or "").strip()
         if not api_key:
             logger.warning("OpenAI fallback: no OPENAI_API_KEY")
-            return await self.run(user_message, user_id)
+            self.last_chat_error = "api_error"
+            self.last_chat_error_detail = "OpenAI API key missing"
+            return None
 
-        model = (os.getenv("OPENAI_CHAT_MODEL") or "gpt-4o-mini").strip()
-        client = AsyncOpenAI(api_key=api_key, timeout=90.0)
+        model = _openai_chat_model()
         history = await self.user_storage.get_private_chat_history(
             user_id, limit=self.HISTORY_LIMIT
         )
@@ -366,14 +420,8 @@ class AgentsClient:
             messages.append({"role": "user", "content": user_message})
 
         try:
-            response = await asyncio.wait_for(
-                client.chat.completions.create(
-                    model=model,
-                    messages=messages,
-                    temperature=0.7,
-                    max_tokens=8192,
-                ),
-                timeout=90.0,
+            response = await _openai_completion(
+                model=model, messages=messages, temperature=0.7, max_tokens=8192,
             )
             choice = response.choices[0] if response.choices else None
             self.last_chat_finish_reason = getattr(choice, "finish_reason", None)
@@ -431,14 +479,11 @@ class AgentsClient:
             ]
             est_out = min(8192, max(512, len(user_block) // 3 + len(raw_text) // 2 + 1024))
 
-            response = await asyncio.wait_for(
-                self.client.chat.completions.create(
-                    model=self.CHAT_MODEL,
-                    messages=messages,
-                    temperature=0.15,
-                    max_tokens=est_out,
-                ),
-                timeout=_DEEPSEEK_HTML_FORMAT_WAIT_SEC,
+            response, provider, model = await request_with_fallback(
+                self.client, model=self.CHAT_MODEL, messages=messages,
+                temperature=0.15, max_tokens=est_out, timeout=_DEEPSEEK_HTML_FORMAT_WAIT_SEC,
+                user_id=user_id, request_kind=TELEGRAM_HTML_FORMAT_REQUEST_KIND,
+                user_storage=self.user_storage,
             )
 
             usage = getattr(response, "usage", None)
@@ -454,15 +499,15 @@ class AgentsClient:
 
             await self.user_storage.log_llm_completion_usage(
                 user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=usage,
                 request_kind=TELEGRAM_HTML_FORMAT_REQUEST_KIND,
                 request_id=request_id,
                 metadata={
                     "purpose": "telegram_html_auxiliary_format",
                     "is_auxiliary_llm_formatting": True,
-                    "formatter": "deepseek",
+                    "formatter": provider,
                     "input_chars": len(raw_text),
                     "output_chars": len(out),
                 },
@@ -471,40 +516,40 @@ class AgentsClient:
             await self.user_storage.log_interaction(
                 user_id=user_id,
                 event_category="llm",
-                event_type=f"deepseek_{TELEGRAM_HTML_FORMAT_REQUEST_KIND}",
+                event_type=f"{provider}_{TELEGRAM_HTML_FORMAT_REQUEST_KIND}",
                 data={
-                    "provider": "deepseek",
+                    "provider": provider,
                     "request_id": request_id,
-                    "model": self.CHAT_MODEL,
+                    "model": model,
                     "request_kind": TELEGRAM_HTML_FORMAT_REQUEST_KIND,
                     "prompt_tokens": pt,
                     "completion_tokens": ct,
                     "total_tokens": tt,
                 },
-                source="deepseek",
+                source=provider,
                 outcome="success",
             )
             return out or None
 
         except asyncio.TimeoutError:
-            logger.error("❌ DeepSeek HTML format timeout for user %s", user_id)
+            logger.error("❌ LLM HTML format timeout for user %s", user_id)
             await self.user_storage.log_interaction(
                 user_id=user_id,
                 event_category="llm",
-                event_type="deepseek_telegram_html_format_timeout",
-                data={"model": self.CHAT_MODEL},
-                source="deepseek",
+                event_type="telegram_html_format_timeout",
+                data={},
+                source="llm",
                 outcome="error",
             )
             return None
         except Exception as e:
-            logger.error("❌ DeepSeek HTML format error for user %s: %s", user_id, e)
+            logger.error("❌ LLM HTML format error for user %s: %s", user_id, e)
             await self.user_storage.log_interaction(
                 user_id=user_id,
                 event_category="llm",
-                event_type="deepseek_telegram_html_format_error",
-                data={"model": self.CHAT_MODEL, "error": str(e)},
-                source="deepseek",
+                event_type="telegram_html_format_error",
+                data={"error": str(e)},
+                source="llm",
                 outcome="error",
             )
             return None
@@ -545,41 +590,34 @@ class AgentsClient:
         max_tokens: int = 2048,
         thinking: Optional[ThinkingMode] = None,
         reasoning_effort: Optional[str] = None,
+        use_openai: bool = False,
     ) -> ChatCompleteResult:
         """Как complete, но с finish_reason / token counts (для retry обрыва молитвы)."""
-        empty = ChatCompleteResult(text=None)
-        try:
-            logger.info(
-                "DeepSeek complete start kind=%s user=%s max_tokens=%s thinking=%s effort=%s",
-                request_kind,
-                user_id,
-                max_tokens,
-                thinking,
-                reasoning_effort,
-            )
-            messages = [
+        return await self._complete_messages_ex(
+            messages=[
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_content},
-            ]
-            create_kwargs = {
-                "model": self.CHAT_MODEL,
-                "messages": messages,
-                "temperature": temperature,
-                "max_tokens": max_tokens,
-            }
-            if reasoning_effort:
-                create_kwargs["reasoning_effort"] = reasoning_effort
-            if thinking:
-                create_kwargs["extra_body"] = {"thinking": {"type": thinking}}
+            ],
+            user_id=user_id, request_kind=request_kind, temperature=temperature,
+            max_tokens=max_tokens, thinking=thinking, reasoning_effort=reasoning_effort,
+            use_openai=use_openai,
+        )
 
-            async def _once():
-                return await asyncio.wait_for(
-                    self.client.chat.completions.create(**create_kwargs),
-                    timeout=_DEEPSEEK_CHAT_WAIT_SEC,
-                )
-
-            response = await _deepseek_with_retry(
-                _once, label=f"complete:{request_kind}", user_id=user_id
+    async def _complete_messages_ex(
+        self, *, messages, user_id, request_kind, temperature, max_tokens,
+        thinking=None, reasoning_effort=None, use_openai=False,
+    ) -> ChatCompleteResult:
+        options = {}
+        if thinking:
+            options["extra_body"] = {"thinking": {"type": thinking}}
+        if reasoning_effort:
+            options["reasoning_effort"] = reasoning_effort
+        try:
+            response, provider, model = await request_with_fallback(
+                self.client, model=self.CHAT_MODEL, messages=messages,
+                temperature=temperature, max_tokens=max_tokens, deepseek_options=options,
+                user_id=user_id, request_kind=request_kind, force_openai=use_openai,
+                user_storage=self.user_storage,
             )
             usage = getattr(response, "usage", None)
             request_id = str(uuid.uuid4())
@@ -601,7 +639,8 @@ class AgentsClient:
                             reasoning_tokens = ctd.get("reasoning_tokens")
             if not reply_text:
                 logger.warning(
-                    "DeepSeek complete empty kind=%s user=%s finish=%s completion_tokens=%s reasoning=%s",
+                    "%s complete empty kind=%s user=%s finish=%s completion_tokens=%s reasoning=%s",
+                    provider,
                     request_kind,
                     user_id,
                     finish_reason,
@@ -611,16 +650,17 @@ class AgentsClient:
 
             await self.user_storage.log_llm_completion_usage(
                 user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
+                provider=provider,
+                model=model,
                 usage=usage,
                 request_kind=request_kind,
                 request_id=request_id,
             )
             text = (reply_text or "").strip() or None
             logger.info(
-                "DeepSeek complete done kind=%s user=%s reply_chars=%s finish=%s "
+                "%s complete done kind=%s user=%s reply_chars=%s finish=%s "
                 "completion_tokens=%s reasoning_tokens=%s",
+                provider,
                 request_kind,
                 user_id,
                 len(text or ""),
@@ -629,14 +669,14 @@ class AgentsClient:
                 reasoning_tokens,
             )
             return ChatCompleteResult(
-                text=text,
+                text=text, provider=provider,
                 finish_reason=str(finish_reason) if finish_reason else None,
                 completion_tokens=int(completion_tokens) if completion_tokens is not None else None,
                 reasoning_tokens=int(reasoning_tokens) if reasoning_tokens is not None else None,
             )
         except Exception as e:
-            logger.error("❌ DeepSeek complete (%s) user=%s: %s", request_kind, user_id, e)
-            return empty
+            logger.error("LLM complete (%s) user=%s: %r", request_kind, user_id, e)
+            return ChatCompleteResult(text=None, finish_reason="api_error", provider="openai")
 
     async def complete_with_messages(
         self,
@@ -648,53 +688,8 @@ class AgentsClient:
         max_tokens: int = 2048,
     ) -> Optional[str]:
         """Запрос с полноценной историей сообщений (system/user/assistant)."""
-        try:
-            logger.info(
-                "DeepSeek complete_with_messages kind=%s user=%s turns=%s",
-                request_kind,
-                user_id,
-                len(messages),
-            )
-            async def _once():
-                return await asyncio.wait_for(
-                    self.client.chat.completions.create(
-                        model=self.CHAT_MODEL,
-                        messages=messages,
-                        temperature=temperature,
-                        max_tokens=max_tokens,
-                    ),
-                    timeout=_DEEPSEEK_CHAT_WAIT_SEC,
-                )
-
-            response = await _deepseek_with_retry(
-                _once, label=f"complete_msgs:{request_kind}", user_id=user_id
-            )
-            usage = getattr(response, "usage", None)
-            request_id = str(uuid.uuid4())
-            choice = response.choices[0] if response.choices else None
-            reply_text = _message_text(choice.message if choice else None)
-            if not reply_text:
-                logger.warning(
-                    "DeepSeek complete_msgs empty kind=%s user=%s finish=%s",
-                    request_kind,
-                    user_id,
-                    getattr(choice, "finish_reason", None),
-                )
-
-            await self.user_storage.log_llm_completion_usage(
-                user_id=user_id,
-                provider="deepseek",
-                model=self.CHAT_MODEL,
-                usage=usage,
-                request_kind=request_kind,
-                request_id=request_id,
-            )
-            return (reply_text or "").strip() or None
-        except Exception as e:
-            logger.error(
-                "❌ DeepSeek complete_with_messages (%s) user=%s: %s",
-                request_kind,
-                user_id,
-                e,
-            )
-            return None
+        result = await self._complete_messages_ex(
+            messages=messages, user_id=user_id, request_kind=request_kind,
+            temperature=temperature, max_tokens=max_tokens,
+        )
+        return result.text

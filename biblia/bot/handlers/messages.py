@@ -17,6 +17,7 @@ from bot.media_processing.models import MediaType
 from bot.logging.message_copier import MessageCopier
 from bot.logging.interaction_logger import InteractionLogger
 from bot.utils.chat_actions import media_processing_chat_action
+from bot.services.spam_guard import SPAM_NOTICE
 
 logger = logging.getLogger(__name__)
 
@@ -242,6 +243,14 @@ class MessageHandlers:
                         },
                     )
 
+            # A failed download/size check is not a question for the model.
+            if processed.metadata.get('error') in {'file_too_large', 'download_failed'}:
+                await message.answer(
+                    'Не удалось загрузить файл. Попробуйте прислать файл меньшего размера '
+                    'или напишите ваш вопрос текстом.'
+                )
+                return
+
             # Голос без текста — один ответ пользователю, в LLM не отправляем
             if (
                 processed.media_type == MediaType.VOICE
@@ -256,11 +265,13 @@ class MessageHandlers:
             
             # Добавляем в очередь на обработку
             if self.bot:
-                await self.bot.add_to_queue(user_id, {
+                accepted = await self.bot.add_to_queue(user_id, {
                     'message': message,
                     'processed': processed,
                     'message_id': None  # message_id больше не нужен здесь
                 })
+                if not accepted and self.bot.spam_guard.should_notify(user_id):
+                    await message.answer(SPAM_NOTICE)
             else:
                 # Аварийный случай
                 await route_message_to_feature(

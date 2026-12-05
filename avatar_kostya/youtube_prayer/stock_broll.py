@@ -544,6 +544,16 @@ async def _openai_one_image(
         if model.startswith("dall-e-2"):
             kwargs["response_format"] = "b64_json"
         resp = await cli.images.generate(**kwargs)
+        try:
+            from bot.services.llm_usage_tracker import log_image_generation
+
+            await log_image_generation(
+                model=model,
+                request_kind="broll_image",
+                usage=getattr(resp, "usage", None),
+            )
+        except Exception:
+            logger.exception("Ошибка записи расхода изображения")
         item = resp.data[0]
         raw_b64 = getattr(item, "b64_json", None)
         url = getattr(item, "url", None)
@@ -556,16 +566,6 @@ async def _openai_one_image(
                 dest.write_bytes(r.content)
         else:
             return None
-        try:
-            from bot.services.llm_usage_tracker import log_image_generation
-
-            await log_image_generation(
-                model=model,
-                request_kind="broll_image",
-                usage=getattr(resp, "usage", None),
-            )
-        except Exception:
-            pass
         return dest if dest.is_file() and dest.stat().st_size > 500 else None
     except Exception as e:
         logger.warning("OpenAI image failed (%s): %s", model, e)
@@ -578,6 +578,16 @@ async def _openai_one_image(
                 n=1,
                 size="1792x1024",
             )
+            try:
+                from bot.services.llm_usage_tracker import log_image_generation
+
+                await log_image_generation(
+                    model="dall-e-3",
+                    request_kind="broll_image",
+                    usage=getattr(resp, "usage", None),
+                )
+            except Exception:
+                logger.exception("Ошибка записи расхода изображения")
             item = resp.data[0]
             raw_b64 = getattr(item, "b64_json", None)
             url = getattr(item, "url", None)
@@ -590,16 +600,6 @@ async def _openai_one_image(
                     dest.write_bytes(r.content)
             else:
                 return None
-            try:
-                from bot.services.llm_usage_tracker import log_image_generation
-
-                await log_image_generation(
-                    model="dall-e-3",
-                    request_kind="broll_image",
-                    usage=getattr(resp, "usage", None),
-                )
-            except Exception:
-                pass
             return dest if dest.is_file() and dest.stat().st_size > 500 else None
         except Exception as e2:
             logger.warning("dall-e-3 fallback failed: %s", e2)

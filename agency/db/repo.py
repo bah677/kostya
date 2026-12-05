@@ -582,6 +582,7 @@ class AgencyRepo:
         has_web: bool = False,
         prompt_tokens: Optional[int] = None,
         completion_tokens: Optional[int] = None,
+        raw_usage: Optional[dict] = None,
         latency_ms: Optional[int] = None,
         ok: bool = True,
         error_text: str = "",
@@ -592,8 +593,8 @@ class AgencyRepo:
                 INSERT INTO llm_calls (
                     run_id, agent_id, provider, model, role_in_panel,
                     has_web, prompt_tokens, completion_tokens, latency_ms,
-                    ok, error_text
-                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                    ok, error_text, raw_usage
+                ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12::jsonb)
                 """,
                 run_id,
                 agent_id,
@@ -606,6 +607,7 @@ class AgencyRepo:
                 latency_ms,
                 ok,
                 error_text or None,
+                json.dumps(raw_usage) if raw_usage else None,
             )
 
     async def add_draft_pr(

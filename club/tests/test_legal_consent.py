@@ -53,7 +53,10 @@ async def test_ensure_consent_skips_when_already_recorded():
 async def test_ensure_consent_shows_screen_when_missing():
     storage = _ConsentStorage(has_consent=False)
     feature = LegalConsentFeature(storage, feature_manager=None)
-    message = MagicMock()
+    from aiogram.types import Message
+
+    message = MagicMock(spec=Message)
+    message.from_user = MagicMock()
     message.from_user.id = 42
     message.answer = AsyncMock()
     state = AsyncMock()

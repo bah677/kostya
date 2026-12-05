@@ -10,6 +10,53 @@ logger = logging.getLogger(__name__)
 
 
 class MemberOutreachMixin:
+    async def get_member_outreach_history(self, user_id: int) -> List[Dict[str, Any]]:
+        """Read both sides independently so mailings cannot evict the user's words."""
+        async with self.get_connection() as conn:
+            rows = await conn.fetch(
+                """
+                (SELECT id, role, content, created_at FROM messages
+                 WHERE user_id=$1 AND chat_type='private' AND role='user'
+                   AND deleted_at IS NULL AND COALESCE(message_type,'') <> 'callback'
+                   AND COALESCE(TRIM(content),'') <> ''
+                   AND content NOT LIKE '/%' AND content NOT LIKE '[нажата кнопка:%'
+                   AND created_at > NOW() - INTERVAL '30 days'
+                 ORDER BY created_at DESC, id DESC LIMIT 12)
+                UNION ALL
+                (SELECT id, role, content, created_at FROM messages
+                 WHERE user_id=$1 AND chat_type='private' AND role='assistant'
+                   AND deleted_at IS NULL AND COALESCE(TRIM(content),'') <> ''
+                   AND created_at > NOW() - INTERVAL '30 days'
+                 ORDER BY created_at DESC, id DESC LIMIT 60)
+                ORDER BY created_at, id
+                """, user_id,
+            )
+        return [dict(row) for row in rows]
+
+    async def get_member_outreach_activity(self, user_id: int) -> Dict[str, Any]:
+        """Delivery events, not reservations, determine pressure and silence."""
+        async with self.get_connection() as conn:
+            row = await conn.fetchrow(
+                """
+                WITH last_user AS (
+                    SELECT MAX(created_at) AS at FROM messages
+                    WHERE user_id=$1 AND chat_type='private' AND role='user'
+                      AND deleted_at IS NULL AND COALESCE(message_type,'') <> 'callback'
+                      AND COALESCE(TRIM(content),'') <> '' AND content NOT LIKE '/%'
+                      AND content NOT LIKE '[нажата кнопка:%'
+                )
+                SELECT MAX(e.created_at) AS last_sent_at,
+                       COUNT(*) FILTER (WHERE e.created_at > COALESCE(
+                           (SELECT at FROM last_user), '-infinity'::timestamptz)
+                       )::int AS unanswered
+                FROM member_profile_events e
+                WHERE e.user_id=$1
+                  AND e.event_type IN ('club_digest_dm_sent','club_scripture_dm_sent','proactive_sent')
+                  AND e.created_at > NOW() - INTERVAL '14 days'
+                """, user_id,
+            )
+        return dict(row)
+
     async def ensure_outreach_state(self, user_id: int) -> Dict[str, Any]:
         try:
             async with self.get_connection() as conn:

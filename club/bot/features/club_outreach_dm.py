@@ -11,6 +11,7 @@ from zoneinfo import ZoneInfo
 from aiogram import Bot, Dispatcher, F
 from aiogram.enums import ChatType, ParseMode
 from aiogram.filters import Command, CommandObject
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.types import Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -69,8 +70,8 @@ class ClubOutreachDmFeature(BaseFeature):
         if not config.club_outreach_dm_active:
             logger.info("[%s] disabled", self.name)
             return
-        if not (config.DEEPSEEK_API_KEY or "").strip():
-            logger.warning("[%s] no DEEPSEEK_API_KEY", self.name)
+        if not config.chat_ai_available:
+            logger.warning("[%s] no chat provider configured", self.name)
             return
 
         await refresh_pilot_cohort(self.user_storage)
@@ -140,7 +141,7 @@ class ClubOutreachDmFeature(BaseFeature):
     async def _run_daily_digest(self) -> None:
         api_key = (config.DEEPSEEK_API_KEY or "").strip()
         pool = self.user_storage.pool
-        if not pool or not api_key:
+        if not pool or not config.chat_ai_available:
             return
 
         result = await build_club_daily_digest(
@@ -167,7 +168,7 @@ class ClubOutreachDmFeature(BaseFeature):
 
         recipients = await resolve_outreach_recipients(self.user_storage)
         sent = skipped = failed = 0
-        today = date.today()
+        today = datetime.now(MSK).date()
         anchors = list(result.message_anchors or ())
         anchors_block = ""
         if anchors:
@@ -212,7 +213,8 @@ class ClubOutreachDmFeature(BaseFeature):
                 first_name=fn,
             )
             if not html:
-                html = result.html
+                skipped += 1
+                continue
             if anchors_block and "t.me/c/" not in (html or ""):
                 html = f"{html}{anchors_block}"
 
@@ -254,7 +256,7 @@ class ClubOutreachDmFeature(BaseFeature):
     async def _run_scripture_slot(self, *, slot_hour: int) -> None:
         api_key = (config.DEEPSEEK_API_KEY or "").strip()
         pool = self.user_storage.pool
-        if not pool or not api_key:
+        if not pool or not config.chat_ai_available:
             return
 
         batch = await build_scripture_batch(
@@ -273,7 +275,7 @@ class ClubOutreachDmFeature(BaseFeature):
         if getattr(config, "CLUB_SCRIPTURE_DM_FULL_ROLLOUT", True):
             recipients = await self.user_storage.list_user_ids_with_active_license()
         sent = skipped = failed = 0
-        today = date.today()
+        today = datetime.now(MSK).date()
 
         for uid in recipients:
             decision = await decide_club_outreach(
@@ -340,6 +342,9 @@ class ClubOutreachDmFeature(BaseFeature):
                 disable_web_page_preview=True,
             )
             return True
+        except TelegramForbiddenError:
+            await self.user_storage.deactivate_user(user_id)
+            return False
         except Exception as e:
             logger.warning("[%s] DM uid=%s: %s", self.name, user_id, format_exception(e))
             return False

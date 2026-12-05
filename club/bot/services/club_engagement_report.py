@@ -144,7 +144,7 @@ async def build_engagement_report_html(
         f"молчали за день={silent}; проактивных рассылок в личку={outreach_total}"
     )
     key = (api_key or config.DEEPSEEK_API_KEY or "").strip()
-    if key and user_storage:
+    if (key or config.OPENAI_API_KEY) and user_storage:
         llm_user = build_engagement_report_llm_user_message(
             report_date_str=ref.strftime("%d.%m.%Y"),
             stats_blob=stats_blob,

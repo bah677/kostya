@@ -19,7 +19,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from bot.admin_guard import is_telegram_admin
 from bot.features.base import BaseFeature
-from bot.services.biblia_daily_report import BibliaDailyReportCollector
+from bot.services.biblia_daily_report import BibliaDailyReportCollector, format_donation_histogram
 from bot.utils.admin_channel import send_admin_html_message
 from config import config
 
@@ -160,14 +160,31 @@ class DailyAdminReportFeature(BaseFeature):
         *,
         save_snapshot: bool = True,
         as_of: Optional[datetime] = None,
+        compact: bool = False,
     ) -> str:
         if self.user_storage.pool is None:
             raise RuntimeError("DB pool is not available")
         collector = BibliaDailyReportCollector(self.user_storage.pool)
         metrics = await collector.get_all_metrics(
             save_snapshot=save_snapshot,
+            compact=compact,
             as_of=as_of,
         )
+        if compact:
+            day = datetime.fromisoformat(metrics["report_day"]).date()
+
+            def audience(key):
+                count = f"{metrics[key]:,}".replace(",", " ")
+                share = f"{metrics[key + '_returning_pct']:g}".replace(".", ",") + "%" if metrics[key] else "—"
+                return f"{key.upper()} {count} ({share})"
+
+            donations = f"{metrics['donations_yesterday']:,.0f}".replace(",", " ")
+            return (
+                f"–––––––––––––––––––\n<b>БиблияБот · {day:%d.%m.%Y}</b>\n"
+                f"{audience('dau')} · {audience('mau')}\n\n"
+                f"Пожертвования за день — {donations} ₽\n"
+                + format_donation_histogram(metrics["donations_revenue_by_month"], day)
+            )
         return BibliaDailyReportCollector.format_report(metrics)
 
     async def _send_scheduled_report(self) -> None:
@@ -214,7 +231,7 @@ class DailyAdminReportFeature(BaseFeature):
             logger.warning("[%s] Пул БД недоступен", self.name)
             return False
 
-        report_html = await self.build_report_html(save_snapshot=True)
+        report_html = await self.build_report_html(save_snapshot=True, compact=True)
 
         resolved_thread = thread_id
         if resolved_thread is None:

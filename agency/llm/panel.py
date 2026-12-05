@@ -130,6 +130,7 @@ async def _log(repo: Optional[AgencyRepo], run_id, agent_id, role, res: LlmResul
         prompt_tokens=res.prompt_tokens,
         completion_tokens=res.completion_tokens,
         latency_ms=res.latency_ms,
+        raw_usage=res.raw_usage,
         ok=res.ok,
         error_text=res.error,
     )
@@ -159,7 +160,7 @@ async def run_panel(
         res = await hub.web_research(research_query)
         await _log(repo, run_id, agent_id, "researcher", res)
         panel["researcher"] = {"ok": res.ok, "text": res.text, "error": res.error}
-        if res.ok and res.text:
+        if res.ok and res.text and res.has_web:
             research_text = res.text
             await repo.add_external_signal(
                 run_id=run_id,
@@ -195,6 +196,8 @@ async def run_panel(
             max_tokens=2200,
         )
         await _log(repo, run_id, agent_id, "analyst", res)
+        if res.error.startswith("fallback_from="):
+            panel["degraded"].append("analyst_provider_fallback")
         if res.ok:
             analyst_raw = res.text
             panel["analyst"] = parse_json_obj(res.text) or {"raw": res.text}
@@ -210,6 +213,8 @@ async def run_panel(
             max_tokens=2200,
         )
         await _log(repo, run_id, agent_id, "analyst", res)
+        if res.error.startswith("fallback_from="):
+            panel["degraded"].append("analyst_provider_fallback")
         if res.ok:
             analyst_raw = res.text
             panel["analyst"] = parse_json_obj(res.text) or {"raw": res.text}
@@ -254,6 +259,8 @@ async def run_panel(
             max_tokens=1800,
         )
         await _log(repo, run_id, agent_id, "critic", res)
+        if res.error.startswith("fallback_from="):
+            panel["degraded"].append("critic_provider_fallback")
         if res.ok:
             critic_obj = parse_json_obj(res.text)
             panel["critic"] = critic_obj or {"raw": res.text}
@@ -269,6 +276,8 @@ async def run_panel(
             max_tokens=1800,
         )
         await _log(repo, run_id, agent_id, "critic", res)
+        if res.error.startswith("fallback_from="):
+            panel["degraded"].append("critic_provider_fallback")
         if res.ok:
             critic_obj = parse_json_obj(res.text)
             panel["critic"] = critic_obj or {"raw": res.text}

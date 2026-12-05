@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -73,11 +74,11 @@ def test_pick_does_not_merge_morning_and_evening_prayer():
     assert found is None
 
 
-def test_duplicate_plan_keeps_newer_moved_air():
+def test_duplicate_plan_keeps_newer_copy_of_same_air():
     old = _ev(id=1, updated_at=datetime(2026, 10, 30, 12, 0, tzinfo=MSK))
     new = _ev(
         id=2,
-        starts_at=datetime(2026, 11, 1, 21, 0, tzinfo=MSK),
+        starts_at=old["starts_at"],
         updated_at=datetime(2026, 10, 31, 18, 0, tzinfo=MSK),
     )
     plan = duplicate_cancel_plan([old, new])
@@ -104,6 +105,10 @@ def test_duplicate_plan_keeps_two_prayers():
 
 
 class _MemSchedule:
+    @asynccontextmanager
+    async def schedule_transaction(self):
+        yield self
+
     def __init__(self, events):
         self.events = events
         self.next_id = max((e["id"] for e in events), default=0) + 1
@@ -177,7 +182,7 @@ async def _apply_reschedule_updates_same_row():
                 is_cancelled=False,
             )
         ],
-        source="admin_topic",
+        source="admin_topic", source_admin_id=42,
     )
     assert result.event_ids == [1]
     assert store.events[0]["starts_at"].hour == 21
@@ -254,6 +259,9 @@ class _RevStore:
         self.claims.append(kwargs)
         return True
 
+    async def finish_air_send(self, *args, **kwargs):
+        self.finished = kwargs
+
     async def log_interaction(self, **kwargs):
         self.logs.append(kwargs)
 
@@ -311,7 +319,7 @@ async def _revision_stays_quiet_when_duplicate_has_the_same_clock():
         ],
         successors=[
             _ev(
-                id=8,
+                id=8, title="Эфир",
                 starts_at=datetime(2026, 11, 1, 19, 0, tzinfo=MSK),
             )
         ],
@@ -320,4 +328,4 @@ async def _revision_stays_quiet_when_duplicate_has_the_same_clock():
     stats = await run_schedule_revision_notices(store, bot)
     assert stats["sent"] == 0
     assert bot.sent == []
-    assert store.claims[0]["kind"] == "correction"
+    assert store.claims[0]["kind"] == "cancel_notice"

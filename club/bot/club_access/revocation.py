@@ -170,6 +170,12 @@ class ClubAccessRevoker:
         uid = int(user_id)
         club_gid = int(getattr(config, "CLUB_GROUP_ID", 0) or 0)
         try:
+            member = await self.bot.get_chat_member(chat_id=club_gid, user_id=uid)
+            if member.status in ("administrator", "creator"):
+                return RevokeDecision(
+                    outcome=RevokeOutcome.SKIPPED_ADMIN, user_id=uid,
+                    reason=reason, source=source,
+                )
             await self.bot.ban_chat_member(chat_id=club_gid, user_id=uid)
             await self.bot.unban_chat_member(chat_id=club_gid, user_id=uid)
         except Exception as e:

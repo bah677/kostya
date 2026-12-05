@@ -68,8 +68,8 @@ class ClubDigestFeature(BaseFeature):
         if not config.club_digest_group_active:
             logger.info("[%s] Выключено (CLUB_DIGEST_ENABLED off)", self.name)
             return
-        if not (config.DEEPSEEK_API_KEY or "").strip():
-            logger.warning("[%s] Нет DEEPSEEK_API_KEY — планировщик не запущен", self.name)
+        if not config.chat_ai_available:
+            logger.warning("[%s] Нет ключей для ИИ — планировщик не запущен", self.name)
             return
         if not config.CLUB_GROUP_ID:
             logger.warning("[%s] Нет CLUB_GROUP_ID", self.name)

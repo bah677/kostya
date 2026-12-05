@@ -130,6 +130,12 @@ class PaymentChecker:
         while self.is_running:
             try:
                 await self._check_pending_payments()
+                if self.order_fulfillment:
+                    for payment_id in await self.user_storage.due_angel_pool_payments():
+                        try:
+                            await self.order_fulfillment.ensure_delivered_for_payment_id(payment_id)
+                        except Exception:
+                            logger.exception("Angel pool retry failed for payment %s", payment_id)
                 await asyncio.sleep(self.check_interval)
             except asyncio.CancelledError:
                 break

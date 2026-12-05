@@ -32,8 +32,8 @@ class OrdersMixin:
                     (user_id, tariff_id, currency, amount, is_gift, status,
                      promo_campaign_guid, gift_recipient_user_id,
                      gift_recipient_username,
-                     is_angel_pool, angel_pool_slots)
-                    VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10)
+                     is_angel_pool, angel_pool_slots, angel_pool_retry_at)
+                    VALUES ($1, $2, $3, $4, $5, 'pending', $6, $7, $8, $9, $10, CASE WHEN $9 THEN now() END)
                     RETURNING id
                     """,
                     user_id,

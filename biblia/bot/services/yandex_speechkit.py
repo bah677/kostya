@@ -6,6 +6,8 @@ import asyncio
 import logging
 from typing import Optional
 
+from ai_cost_events import record_speech
+
 import aiohttp
 
 from config import config
@@ -96,6 +98,8 @@ class YandexSpeechKitTTS:
             timeout = aiohttp.ClientTimeout(connect=10, sock_read=50, total=55)
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(_TTS_URL, headers=headers, data=params) as resp:
+                    if 200 <= resp.status < 300:
+                        record_speech("yandex", "speechkit-v1", len(body), resp.headers)
                     raw = await resp.read()
                     if resp.status != 200:
                         err = raw.decode("utf-8", errors="replace")[:500]

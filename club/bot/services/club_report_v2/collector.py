@@ -226,7 +226,7 @@ class ClubReportV2Collector:
             logger.exception("legacy_103_reactivation stats for daily report failed")
             metrics["legacy_103_reactivation"] = None
 
-        if include_llm and config.DEEPSEEK_API_KEY:
+        if include_llm and config.chat_ai_available:
             try:
                 metrics["llm"] = await self._run_llm_blocks(metrics)
             except asyncio.CancelledError:
@@ -606,7 +606,7 @@ class ClubReportV2Collector:
     async def _run_llm_blocks(self, metrics: Dict[str, Any]) -> Dict[str, str]:
         api_key = config.DEEPSEEK_API_KEY or ""
         out: Dict[str, str] = {}
-        if not self._storage or not api_key:
+        if not self._storage or not config.chat_ai_available:
             return out
 
         group_text = await self._fetch_group_messages_yesterday()

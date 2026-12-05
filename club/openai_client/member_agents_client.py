@@ -12,7 +12,7 @@ import os
 import uuid
 from typing import TYPE_CHECKING, Optional
 
-from openai import AsyncOpenAI
+from openai_client.club_chat import ClubChatClient, completion_route
 
 from bot.followup_segments import sensitive_context_system_addon
 from bot.services.club_schedule_service import (
@@ -77,12 +77,7 @@ class MemberAgentsClient(AgentsClient):
         self.rag_stack = rag_stack
         self._use_static_system_prompt = False
 
-        self.client = AsyncOpenAI(
-            api_key=os.getenv("DEEPSEEK_API_KEY"),
-            base_url="https://api.deepseek.com/v1",
-            timeout=30.0,
-            max_retries=2,
-        )
+        self.client = ClubChatClient(api_key=os.getenv("DEEPSEEK_API_KEY"), timeout=30.0)
 
         self.club_knowledge = self._load_club_knowledge()
         self.bot_capabilities = load_member_bot_capabilities()
@@ -227,6 +222,9 @@ class MemberAgentsClient(AgentsClient):
                     license_addon,
                     schedule_addon,
                     admin_schedule_note,
+                    self.bot_capabilities,
+                    "СЛОВА УЧАСТНИКА И ДИАЛОГ (контекст просьбы, не источник расписания):\n"
+                    + user_message[:2000] + "\n" + build_history_tail(history, max_messages=6),
                     retrieved,
                     golden_block,
                     self.club_knowledge[:8000],
@@ -247,41 +245,47 @@ class MemberAgentsClient(AgentsClient):
                         "role": "system",
                         "content": system_content + extra_system,
                     }
-                response = await asyncio.wait_for(
-                    self.client.chat.completions.create(
-                        model=self.CHAT_MODEL,
-                        messages=gen_messages,
-                        temperature=0.65,
-                        max_tokens=2048,
-                    ),
+                response = await self.client.chat.completions.create(
+                    model=self.CHAT_MODEL,
+                    messages=gen_messages,
+                    temperature=0.65,
+                    max_tokens=2048,
+                    extra_body={"thinking": {"type": "disabled"}},
                     timeout=25.0,
                 )
+                provider, model = completion_route(response, self.CHAT_MODEL)
                 usage = getattr(response, "usage", None)
                 request_id = str(uuid.uuid4())
                 await self.user_storage.log_llm_completion_usage(
                     user_id=user_id,
-                    provider="deepseek",
-                    model=self.CHAT_MODEL,
+                    provider=provider,
+                    model=model,
                     usage=usage,
                     request_kind="member_chat_completion",
                     request_id=request_id,
+                    metadata={"finish_reason": getattr(response.choices[0], "finish_reason", None),
+                              "thinking": "disabled"},
                 )
                 pt, ct, tt, *_ = extract_token_counts_and_extras(usage)
                 await self.user_storage.log_interaction(
                     user_id=user_id,
                     event_category="llm",
-                    event_type=f"deepseek_{self.CHAT_MODEL}_member_chat_completion",
+                    event_type=f"{provider}_{model}_member_chat_completion",
                     data={
-                        "provider": "deepseek",
+                        "provider": provider,
                         "request_id": request_id,
-                        "model": self.CHAT_MODEL,
+                        "model": model,
                         "prompt_tokens": pt,
                         "completion_tokens": ct,
                         "total_tokens": tt,
+                        "finish_reason": getattr(response.choices[0], "finish_reason", None),
                     },
-                    source="deepseek",
+                    source=provider,
                     outcome="success",
                 )
+                if getattr(response.choices[0], "finish_reason", None) == "length":
+                    logger.warning("Member draft truncated user=%s", user_id)
+                    return None
                 return response.choices[0].message.content
 
             if sensitive or not config.MEMBER_AGENT_VERIFIER_ENABLED:

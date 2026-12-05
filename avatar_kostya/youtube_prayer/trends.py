@@ -21,9 +21,6 @@ from youtube_prayer.prompts import TREND_FILTER_SYSTEM, TREND_SCORE_SYSTEM
 logger = logging.getLogger(__name__)
 
 _TRENDS_RSS = "https://trends.google.com/trending/rss?geo={geo}"
-_DAILY_RSS = (
-    "https://trends.google.com/trends/trendingsearches/daily/rss?geo={geo}"
-)
 
 
 @dataclass(frozen=True)
@@ -58,7 +55,6 @@ async def fetch_google_trends(*, geo: str = "RU", limit: int = 12) -> List[str]:
     }
     urls = [
         _TRENDS_RSS.format(geo=geo),
-        _DAILY_RSS.format(geo=geo),
     ]
     async with httpx.AsyncClient(timeout=timeout, headers=headers, follow_redirects=True) as client:
         for url in urls:

@@ -16,7 +16,7 @@ set -euo pipefail
 
 AGENCY_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KOSTYA_ROOT="$(cd "${AGENCY_ROOT}/.." && pwd)"
-SUPERVISOR_NAME="${SUPERVISOR_NAME:-agency:agency}"
+SUPERVISOR_NAME="${SUPERVISOR_NAME:-agency}"
 SKIP_GIT_PUSH="${SKIP_GIT_PUSH:-0}"
 SKIP_RETENTION="${SKIP_RETENTION:-0}"
 SKIP_RESTART="${SKIP_RESTART:-0}"

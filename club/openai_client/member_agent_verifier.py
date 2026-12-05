@@ -12,8 +12,10 @@ from typing import Any, List, Optional, Sequence, TYPE_CHECKING
 from openai import AsyncOpenAI
 
 from bot.services.agent_datetime_context import prepend_datetime_context
+from bot.services.club_scripture_pulse import extract_scripture_refs
 from bot.texts.prompts.member_agent_verifier import MEMBER_VERIFIER_SYSTEM
 from rag.source_links import extract_any_tme_links, extract_public_links_from_text, is_public_member_link
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 if TYPE_CHECKING:
@@ -66,7 +68,9 @@ def _strip_json_fence(raw: str) -> str:
 
 def _parse_verifier_json(raw: str) -> VerifierResult:
     data = json.loads(_strip_json_fence(raw))
-    ok = bool(data.get("ok"))
+    if not isinstance(data, dict) or type(data.get("ok")) is not bool:
+        raise ValueError("verifier ok must be a boolean")
+    ok = data["ok"]
     issues_raw = data.get("issues") or []
     issues = [str(x).strip() for x in issues_raw if str(x).strip()]
     severity = str(data.get("severity") or ("none" if ok else "block")).strip().lower()
@@ -77,6 +81,9 @@ def _parse_verifier_json(raw: str) -> VerifierResult:
 
 def _clock_pairs(text: str) -> set:
     found = set()
+    text = re.sub(r"<[^>]*>", " ", text or "")
+    for reference in extract_scripture_refs(text):
+        text = text.replace(reference, "")
     for hour_s, minute_s in _CLOCK_RE.findall(text or ""):
         hour, minute = int(hour_s), int(minute_s)
         if 0 <= hour <= 23 and 0 <= minute <= 59:
@@ -122,6 +129,11 @@ def _heuristic_block(draft: str, allowed_links: Sequence[str]) -> Optional[Verif
     """Быстрые проверки без LLM."""
     if not draft or not draft.strip():
         return VerifierResult(ok=False, issues=["пустой ответ"], severity="block")
+    from bot.utils.telegram_html import telegram_html_validation_error
+
+    html_error = telegram_html_validation_error(draft)
+    if html_error:
+        return VerifierResult(ok=False, issues=[html_error], severity="block")
     low = draft.lower()
     if "<<<cta_subscribe>>>" in low:
         return VerifierResult(
@@ -173,33 +185,38 @@ async def _log_llm(
     *,
     user_id: int,
     kind: str,
-    usage: Any,
+    response: Any,
+    finish_reason=None,
 ) -> None:
     if user_storage is None:
         return
+    provider, model = completion_route(response, CHAT_MODEL)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
-        model=CHAT_MODEL,
+        provider=provider,
+        model=model,
         usage=usage,
         request_kind=kind,
         request_id=request_id,
+        metadata={"finish_reason": finish_reason, "thinking": "disabled"},
     )
     pt, ct, tt, *_ = extract_token_counts_and_extras(usage)
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{CHAT_MODEL}_{kind}",
+        event_type=f"{provider}_{model}_{kind}",
         data={
-            "provider": "deepseek",
+            "provider": provider,
             "request_id": request_id,
-            "model": CHAT_MODEL,
+            "model": model,
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "total_tokens": tt,
+            "finish_reason": finish_reason,
         },
-        source="deepseek",
+        source=provider,
         outcome="success",
     )
 
@@ -249,14 +266,18 @@ async def verify_member_agent_draft(
             ],
             temperature=0.1,
             max_tokens=800,
+            extra_body={"thinking": {"type": "disabled"}},
         )
         await _log_llm(
             user_storage,
             user_id=user_id,
             kind="member_agent_verifier",
-            usage=getattr(resp, "usage", None),
+            response=resp,
+            finish_reason=getattr(resp.choices[0], "finish_reason", None),
         )
         raw = resp.choices[0].message.content or ""
+        if getattr(resp.choices[0], "finish_reason", None) == "length":
+            return VerifierResult(False, ["верификатор обрезал результат"], "block")
         result = _parse_verifier_json(raw)
         if not result.ok and result.severity == "block":
             logger.info(
@@ -274,4 +295,4 @@ async def verify_member_agent_draft(
         )
     except Exception as e:
         logger.error("member verifier failed user=%s: %s", user_id, e)
-        return VerifierResult(ok=True, issues=[], severity="none")
+        return VerifierResult(ok=False, issues=["проверка ответа временно недоступна"], severity="block")

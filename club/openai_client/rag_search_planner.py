@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 from bot.services.agent_datetime_context import format_datetime_context, now_msk
 from rag.source_links import metadata_link_fields_for_scan
 from rag.types import format_retrieval_line
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 if TYPE_CHECKING:
@@ -105,12 +106,14 @@ async def _log_rag_planner_usage(
     *,
     user_id: int,
     model: str,
-    usage: Any,
+    response: Any,
 ) -> None:
+    provider, model = completion_route(response, model)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
+        provider=provider,
         model=model,
         usage=usage,
         request_kind="rag_search_planner",
@@ -120,9 +123,9 @@ async def _log_rag_planner_usage(
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{model}_rag_search_planner",
+        event_type=f"{provider}_{model}_rag_search_planner",
         data={
-            "provider": "deepseek",
+            "provider": provider,
             "request_id": request_id,
             "model": model,
             "prompt_tokens": pt,
@@ -293,7 +296,7 @@ async def plan_with_llm(
                 user_storage,
                 user_id=user_id,
                 model=model,
-                usage=getattr(resp, "usage", None),
+                response=resp,
             )
         raw = (resp.choices[0].message.content or "").strip()
         if raw.startswith("```"):

@@ -154,6 +154,7 @@ fi
 # файлов нет в архиве, на диске они остаются.
 echo "==> tar снимок прод-кода"
 sudo mkdir -p "$CODE_SNAPS"
+sudo install -m 600 -o "$APP_USER" /dev/null "$CODE_ARCHIVE"
 sudo tar \
   --exclude='./data' \
   --exclude='./log' \
@@ -173,21 +174,22 @@ sudo mkdir -p "$DB_DUMPS"
 sudo chown "$APP_USER:$APP_USER" "$DB_DUMPS"
 sudo chmod 755 "$DB_DUMPS"
 # stdout → файл создаёт текущий пользователь (appuser), не postgres.
+sudo install -m 600 -o "$APP_USER" /dev/null "$DB_ARCHIVE"
 sudo -u postgres pg_dump \
   --format=custom \
   --no-owner \
   "$DB_NAME" > "$DB_ARCHIVE"
-chmod 644 "$DB_ARCHIVE"
+
 echo "    $DB_ARCHIVE"
 
 if [[ "$ES_ACTIVE" == "1" ]] && es_db_exists; then
   ES_DB_ARCHIVE="${DB_DUMPS}/${ES_DB_NAME}_${TS}.dump"
   echo "==> pg_dump $ES_DB_NAME (custom format)"
+  sudo install -m 600 -o "$APP_USER" /dev/null "$ES_DB_ARCHIVE"
   sudo -u postgres pg_dump \
     --format=custom \
     --no-owner \
     "$ES_DB_NAME" > "$ES_DB_ARCHIVE"
-  chmod 644 "$ES_DB_ARCHIVE"
   echo "    $ES_DB_ARCHIVE"
 fi
 
@@ -219,7 +221,8 @@ done
 # Исключённые пути защищены и от копирования, и от удаления (нет --delete-excluded).
 # mp3 фона нет в git/dev — не копируем и не стираем прод-копии.
 echo "==> rsync dev → prod (зеркало, без data/, log/, venv/, .env, mp3 фона молитв)"
-sudo rsync -a -h --info=stats1 --delete \
+sudo rsync -aL "$SRC/ai_cost_events.py" "$DST/"
+sudo rsync -a -h --exclude=/ai_cost_events.py --info=stats1 --delete \
   --exclude='__pycache__/' \
   --exclude='*.pyc' \
   --exclude='*.log' \
@@ -237,7 +240,7 @@ sudo chown -R "$APP_USER:$APP_USER" "$DST"
 # ---------- 4.1 smoke-test: import main до миграций и старта ----------
 echo "==> smoke-test: import main"
 if [[ -x "$PROD_VENV/bin/python" ]]; then
-  if ! sudo -u "$APP_USER" "$PROD_VENV/bin/python" -c "import main" 2>&1; then
+  if ! (cd "$DST" && sudo -u "$APP_USER" "$PROD_VENV/bin/python" -c "import main") 2>&1; then
     echo "ОШИБКА: import main не прошёл после rsync. Бот остановлен." >&2
     echo "Откат: tar -xzf $CODE_ARCHIVE -C $DST" >&2
     exit 1

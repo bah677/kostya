@@ -11,10 +11,10 @@ class ReportRunOptions:
     """Что включить в отчёт по команде /report."""
 
     include_v2: bool = True
-    include_llm: bool = True
+    include_llm: bool = False
     # None — взять из config.REPORT_LEGACY_ENABLED
     include_legacy: Optional[bool] = None
-    #: Только компактный блок «Библия → Клуб» (без legacy/v2/DeepSeek).
+    #: Только компактный блок «Проект → клуб» (без legacy/v2/DeepSeek).
     biblia_club_only: bool = False
 
 
@@ -63,9 +63,9 @@ def parse_report_command_args(args: Optional[str]) -> ReportRunOptions:
 def format_report_options_hint() -> str:
     return (
         "<b>/report</b> — полный отчёт\n"
-        "• <code>/report biblia</code> — только блок «Библия → Клуб»\n"
-        "• <code>/report metrics</code> — v2 без DeepSeek (только цифры)\n"
+        "• <code>/report biblia</code> — только блок «Проект → клуб»\n"
+        "• <code>/report metrics</code> — числовой отчёт\n"
         "• <code>/report --no-v2</code> — только legacy\n"
-        "• <code>/report v2 metrics</code> — только v2, без LLM\n"
+        "• <code>/report v2 metrics</code> — только v2\n"
         "• <code>/report legacy</code> — только legacy"
     )

@@ -10,7 +10,7 @@ from typing import Any, Dict, List, Optional
 
 _CHANNEL_LABELS = {
     "tg": "Telegram",
-    "biblia_bot": "Библия бот",
+    "biblia_bot": "Проект",
     "other": "Другое",
 }
 
@@ -320,9 +320,7 @@ def format_message_clients_finance(m: Dict[str, Any]) -> str:
 {_format_finance_tariffs(m)}
 
 <b>💰 Всего выручка проекта</b>
-{_format_monthly_revenue(m)}
-
-<i>🤖 Аналитика DeepSeek — отдельным сообщением ниже.</i>"""
+{_format_monthly_revenue(m)}"""
 
 
 def _format_benefit3_deeplink_section(m: Dict[str, Any]) -> str:
@@ -398,9 +396,7 @@ def format_message_leads_metrics(m: Dict[str, Any]) -> str:
 {_format_followup_leads_section(m)}
 {_format_benefit3_deeplink_section(m)}
 {_format_biblia_club_section(m)}
-{_format_legacy_reactivation_section(m)}
-
-<i>🤖 Заключения DeepSeek — отдельными сообщениями ниже.</i>"""
+{_format_legacy_reactivation_section(m)}"""
 
 
 def format_message_llm_group(m: Dict[str, Any]) -> str:

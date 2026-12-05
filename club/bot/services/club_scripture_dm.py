@@ -24,6 +24,7 @@ from bot.services.club_scripture_pulse import (
 from bot.services.llm_call_logger import logged_deepseek_chat
 from bot.services.llm_request_kinds import CLUB_SCRIPTURE_BASE, CLUB_SCRIPTURE_PERSONALIZE
 from bot.services.member_profile_service import build_member_profile_prompt_addon
+from bot.services.member_outreach_context import format_dated_history, outreach_profile_addon, repeats_recent_message
 from bot.texts.prompts.club_outreach_policy import (
     SCRIPTURE_BATCH_SYSTEM,
     SCRIPTURE_PERSONALIZE_SYSTEM,
@@ -33,6 +34,11 @@ from bot.utils.telegram_html import sanitize_telegram_html
 from config import config
 
 logger = logging.getLogger(__name__)
+
+
+def dm_scripture_state_path():
+    # Group pulse and DM campaigns consume different windows and quote histories.
+    return pulse_state_path().with_name("club_scripture_dm_state.json")
 
 
 @dataclass(frozen=True)
@@ -79,7 +85,8 @@ async def build_scripture_batch(
 
     MSK = ZoneInfo("Europe/Moscow")
     now_msk = datetime.now(MSK)
-    last = load_last_pulse_at()
+    state_path = dm_scripture_state_path()
+    last = load_last_pulse_at(state_path)
     since = resolve_pulse_since(
         last_run=last,
         now_msk=now_msk,
@@ -103,15 +110,16 @@ async def build_scripture_batch(
         )
 
     blob, _ = _format_messages_blob(rows)
-    recent_refs = load_recent_pulse_quote_refs()
-    recent_plain = load_recent_pulse_plain_texts()
+    # Read the former shared file too: deployment must not re-send its last verses.
+    recent_refs = load_recent_pulse_quote_refs(state_path) + load_recent_pulse_quote_refs()
+    recent_plain = load_recent_pulse_plain_texts(state_path) + load_recent_pulse_plain_texts()
     user = (
         f"<<<ПЕРЕПИСКА>>>\n{blob[:80_000]}\n<<<КОНЕЦ>>>"
         f"{format_recent_pulse_quotes_user_block(recent_refs)}"
     )
 
     for attempt in range(4):
-        raw, _ = await logged_deepseek_chat(
+        raw, usage = await logged_deepseek_chat(
             user_storage,
             user_id=0,
             request_kind=CLUB_SCRIPTURE_BASE,
@@ -119,10 +127,11 @@ async def build_scripture_batch(
             system=SCRIPTURE_BATCH_SYSTEM,
             user=user + (f"\n\n⚠️ Попытка {attempt + 1}: другой стих." if attempt else ""),
             temperature=0.55 + attempt * 0.08,
-            max_tokens=400,
+            max_tokens=800,
+            thinking="disabled",
             timeout_sec=120.0,
         )
-        if not raw:
+        if not raw or (usage or {}).get("finish_reason") == "length":
             continue
         parsed = _parse_scripture_batch_json(raw)
         if not parsed:
@@ -164,14 +173,19 @@ async def personalize_scripture_for_user(
     first_name: Optional[str] = None,
 ) -> Optional[str]:
     profile = await user_storage.get_member_profile(user_id)
-    profile_addon = build_member_profile_prompt_addon(profile)
-    dm_history = await user_storage.user_recent_private_messages(user_id, limit=12)
+    profile_addon = outreach_profile_addon(profile)
+    try:
+        dm_history = await user_storage.get_member_outreach_history(user_id)
+    except Exception:
+        logger.exception("scripture history unavailable uid=%s — skip", user_id)
+        return None
     user_block = (
         f"Имя: {first_name or 'участник'}\n\n"
         f"{profile_addon}\n\n"
         f"Почему выбран стих (batch): {batch.rationale}\n\n"
         f"Стих (HTML):\n{batch.quote_html}\n\n"
-        f"Переписка с ботом:\n{_format_dm_history(dm_history)}"
+        f"Недавние слова участника (единственный источник личных фактов):\n{format_dated_history(dm_history, users_only=True)}\n\n"
+        f"Прошлые сообщения (только для проверки повторов, не источник новостей):\n{format_dated_history(dm_history)}"
     )
     raw, usage = await logged_deepseek_chat(
         user_storage,
@@ -200,6 +214,9 @@ async def personalize_scripture_for_user(
             f"{safe}\n\n<i>{sanitize_telegram_html(batch.rationale)}</i>\n\n"
             f"{batch.quote_html}"
         )
+    if repeats_recent_message(safe, dm_history):
+        logger.info("scripture duplicate uid=%s — skip", user_id)
+        return None
     return safe if len(safe) >= 30 else None
 
 
@@ -209,10 +226,10 @@ def commit_scripture_batch(batch: ScriptureBatchResult) -> None:
     if batch.quote_html:
         append_recent_pulse_quote(
             f"<i>{batch.rationale}</i>\n{batch.quote_html}",
-            pulse_state_path(),
+            dm_scripture_state_path(),
         )
         from datetime import datetime, timezone
 
         from bot.services.club_scripture_pulse import MSK
 
-        save_last_pulse_at(datetime.now(timezone.utc).astimezone(MSK))
+        save_last_pulse_at(datetime.now(timezone.utc).astimezone(MSK), dm_scripture_state_path())

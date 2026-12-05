@@ -23,7 +23,8 @@ from typing import List
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-import httpx
+from ai_cost_events import record_response
+from openai_client.club_chat import ClubChatClient
 from aiogram import Bot
 from aiogram.enums import ParseMode
 
@@ -85,21 +86,10 @@ async def generate_questions(api_key: str) -> List[str]:
         "max_tokens": 4000,
         "response_format": {"type": "json_object"},
     }
-    async with httpx.AsyncClient(timeout=120.0) as client:
-        r = await client.post(
-            "https://api.deepseek.com/chat/completions",
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-        )
-        r.raise_for_status()
-        data = r.json()
-        msg = data["choices"][0]["message"]
-        content = (msg.get("content") or msg.get("reasoning_content") or "").strip()
-        if not content:
-            raise RuntimeError(f"empty LLM content: {json.dumps(data)[:800]}")
+    client = ClubChatClient(api_key=api_key, timeout=120.0)
+    response = await client.create(**payload)
+    record_response(response, payload["model"], "welcome_questions")
+    content = response.choices[0].message.content.strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*", "", content)
         content = re.sub(r"\s*```$", "", content)
@@ -170,8 +160,8 @@ async def send_admins(bot: Bot, storage: UserStorage, html: str, super_admin_id:
 async def run(args: argparse.Namespace) -> int:
     cfg = _load_config(args.env_file)
     key = (cfg.DEEPSEEK_API_KEY or "").strip()
-    if not key:
-        logger.error("нет DEEPSEEK_API_KEY")
+    if not cfg.chat_ai_available:
+        logger.error("нет ключей для ИИ")
         return 1
     questions = await generate_questions(key)
     html = format_admin_html(questions)

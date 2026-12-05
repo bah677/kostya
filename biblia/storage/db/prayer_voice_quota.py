@@ -21,57 +21,34 @@ logger = logging.getLogger(__name__)
 
 class PrayerVoiceQuotaMixin:
     async def ensure_prayer_voice_quota_schema(self) -> None:
-        """Идемпотентно поднимает таблицы/колонки (если миграцию не гоняли)."""
-        sql = """
-        CREATE TABLE IF NOT EXISTS bot_runtime_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        INSERT INTO bot_runtime_settings (key, value)
-        VALUES ('prayer_voice_daily_limit', '5')
-        ON CONFLICT (key) DO NOTHING;
-        INSERT INTO bot_runtime_settings (key, value)
-        VALUES ('prayer_voice_per_user_daily', '2')
-        ON CONFLICT (key) DO NOTHING;
-        CREATE TABLE IF NOT EXISTS prayer_voice_quota_log (
-            id BIGSERIAL PRIMARY KEY,
-            user_id BIGINT NOT NULL,
-            quota_day DATE NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        CREATE INDEX IF NOT EXISTS idx_prayer_voice_quota_day
-            ON prayer_voice_quota_log (quota_day);
-        CREATE TABLE IF NOT EXISTS prayer_voice_period (
-            quota_day DATE PRIMARY KEY,
-            limit_slots INTEGER NOT NULL,
-            computed_slots INTEGER NOT NULL DEFAULT 0,
-            min_floor INTEGER NOT NULL DEFAULT 0,
-            revenue_usd DOUBLE PRECISION NOT NULL DEFAULT 0,
-            revenue_rub DOUBLE PRECISION NOT NULL DEFAULT 0,
-            carryover_slots INTEGER NOT NULL DEFAULT 0,
-            locked_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-        );
-        ALTER TABLE prayer_voice_period
-            ADD COLUMN IF NOT EXISTS carryover_slots INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS prayer_voice_unlock_pending BOOLEAN NOT NULL DEFAULT FALSE;
-        ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS prayer_last_text TEXT;
-        ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS prayer_last_text_at TIMESTAMPTZ;
-        ALTER TABLE users
-            ADD COLUMN IF NOT EXISTS prayer_voice_bonus INTEGER NOT NULL DEFAULT 0;
-        ALTER TABLE payments
-            ADD COLUMN IF NOT EXISTS purpose TEXT;
-        ALTER TABLE payments
-            ADD COLUMN IF NOT EXISTS counts_for_voice_pool BOOLEAN NOT NULL DEFAULT TRUE;
-        """
-        try:
-            async with self.get_connection() as conn:
-                await conn.execute(sql)
-        except Exception as e:
-            logger.warning("ensure_prayer_voice_quota_schema: %s", e)
+        """Проверяет схему один раз; DDL выполняется миграцией при деплое."""
+        if getattr(self, "_prayer_voice_schema_ready", False):
+            return
+        required = {
+            "bot_runtime_settings": {"key", "value", "updated_at"},
+            "prayer_voice_quota_log": {"id", "user_id", "quota_day", "created_at"},
+            "prayer_voice_period": {"quota_day", "limit_slots", "computed_slots",
+                                    "min_floor", "revenue_usd", "revenue_rub",
+                                    "carryover_slots", "locked_at"},
+            "users": {"prayer_voice_unlock_pending", "prayer_last_text",
+                      "prayer_last_text_at", "prayer_voice_bonus"},
+            "payments": {"purpose", "counts_for_voice_pool"},
+        }
+        async with self.get_connection() as conn:
+            rows = await conn.fetch(
+                "SELECT table_name, column_name FROM information_schema.columns "
+                "WHERE table_schema = 'public' AND table_name = ANY($1::text[])",
+                list(required),
+            )
+            present = {table: set() for table in required}
+            for row in rows:
+                present[row["table_name"]].add(row["column_name"])
+            missing = [f"{table}.{col}" for table, cols in required.items()
+                       for col in sorted(cols - present[table])]
+            if missing:
+                raise RuntimeError("Apply migration 038_prayer_voice_runtime_schema.sql: "
+                                   + ", ".join(missing))
+        self._prayer_voice_schema_ready = True
 
     async def get_runtime_setting(self, key: str, default: str = "") -> str:
         try:

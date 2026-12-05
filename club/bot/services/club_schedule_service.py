@@ -10,7 +10,6 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from bot.services.club_schedule_extractor import (
-    ExtractedScheduleEvent,
     extract_schedule_events_from_text,
     text_looks_like_schedule,
     schedule_topic_input_eligible,
@@ -19,6 +18,7 @@ from bot.services.club_schedule_match import (
     aware_msk,
     duplicate_cancel_plan,
     pick_supersede_target,
+    _norm_title,
 )
 from bot.texts import ru_club_schedule as sch_txt
 from config import config
@@ -74,141 +74,209 @@ async def _load_day_events(user_storage, starts_at: datetime) -> List[Dict[str, 
     )
 
 
-async def apply_extracted_events(
-    user_storage,
-    events: List[ExtractedScheduleEvent],
+class ScheduleConflict(ValueError):
+    """The edit could not be matched without guessing."""
+
+
+async def _extract_edit(storage, client, text, *, context_label, reply_text=""):
+    from bot.services.club_schedule_local import parse_local_edits
+
+    now = datetime.now(MSK)
+    templates = [
+        t
+        for t in await storage.list_schedule_recurrence_templates()
+        if not t.get("recurrence_until") or t["recurrence_until"] >= now.date()
+    ]
+    occurrences = await storage.list_club_schedule_events(
+        from_at=now,
+        to_at=now + timedelta(days=15),
+        limit=500,
+    )
+    local = parse_local_edits(text, templates, occurrences, reply_text=reply_text, now=now)
+    if local:
+        return local, 1.0
+    if not client:
+        return [], 0.0
+    return await extract_schedule_events_from_text(client,text,context_label=context_label)
+
+
+async def _find_edit_target(storage, ev, reply_text):
+    now = datetime.now(MSK)
+    recurring = ev.recurrence != "none"
+    if recurring:
+        candidates = [
+            r
+            for r in await storage.list_schedule_recurrence_templates()
+            if r["recurrence"] == ev.recurrence
+            and (not r.get("recurrence_until") or r["recurrence_until"] >= ev.starts_at.date())
+        ]
+    else:
+        origin = ev.previous_starts_at or ev.starts_at
+        candidates = await storage.list_club_schedule_events(
+            from_at=origin - timedelta(days=7),
+            to_at=origin + timedelta(days=8),
+            limit=500,
+        )
+        candidates = [
+            r for r in candidates if aware_msk(r["starts_at"]) >= now - timedelta(hours=12)
+        ]
+    name = _norm_title(ev.previous_title or ev.title)
+    matches = [r for r in candidates if _norm_title(r["title"]) == name]
+    if not matches:
+        # Match a distinctive complete title in the instruction or its local reply context.
+        context = " " + _norm_title((ev.previous_title or ev.title) + " " + reply_text) + " "
+        matches = [r for r in candidates if " " + _norm_title(r["title"]) + " " in context]
+    if ev.previous_dow is not None:
+        original = [r for r in matches if aware_msk(r["starts_at"]).weekday() == ev.previous_dow]
+        if not original and recurring and ev.action == "move":
+            original = [
+                r
+                for r in matches
+                if aware_msk(r["starts_at"]).weekday() == ev.starts_at.weekday()
+                and aware_msk(r["starts_at"]).time() == ev.starts_at.time()
+            ]
+        matches = original
+    if not recurring and ev.previous_starts_at:
+        matches = [r for r in matches if r["starts_at"] == ev.previous_starts_at]
+    if not recurring and ev.action == "cancel" and not ev.previous_starts_at:
+        matches = [r for r in matches if r["starts_at"] == ev.starts_at]
+    if not recurring and len(matches) > 1 and ev.previous_dow is None and not ev.previous_starts_at:
+        # The admin can disambiguate by providing the old date instead of guessing the week.
+        raise ScheduleConflict("Уточните прежнюю дату эфира и новое время.")
+    if len(matches) != 1:
+        raise ScheduleConflict(f"Уточните название, прежний день и время встречи «{ev.title}».")
+    return matches[0]
+
+
+async def apply_extracted_events(user_storage, events, **source_fields) -> ScheduleApplyResult:
+    try:
+        async with user_storage.schedule_transaction() as tx:
+            return await _apply_in_transaction(tx, events, **source_fields)
+    except ScheduleConflict as exc:
+        return ScheduleApplyResult(False, str(exc), [])
+
+
+async def _apply_in_transaction(
+    storage,
+    events,
     *,
-    source: str,
-    source_admin_id: Optional[int] = None,
-    source_message_id: Optional[int] = None,
-    source_chat_id: Optional[int] = None,
-    group_message_link: Optional[str] = None,
-    raw_text: Optional[str] = None,
-    confidence: float = 1.0,
-) -> ScheduleApplyResult:
-    ids: List[int] = []
-    lines: List[str] = []
-    # Сначала снятия, потом переносы — иначе «отмени 19:00 и поставь 21:00»
-    # успевает отменить уже переписанную строку.
-    cancels = [ev for ev in events if ev.action == "cancel" or ev.is_cancelled]
-    upserts = [ev for ev in events if not (ev.action == "cancel" or ev.is_cancelled)]
-
-    for ev in cancels:
-        n = await user_storage.cancel_club_schedule_near(
-            starts_at=ev.starts_at,
-            title_hint=ev.title,
-        )
-        lines.append(
-            f"отмена: {_fmt_dt_msk(ev.starts_at)} — {ev.title} ({n} записей)"
-        )
-
-    for ev in upserts:
-        rec = getattr(ev, "recurrence", None) or "none"
-        existing = await _load_day_events(user_storage, ev.starts_at)
+    source,
+    source_admin_id=None,
+    source_message_id=None,
+    source_chat_id=None,
+    group_message_link=None,
+    raw_text=None,
+    confidence=1.0,
+    reply_text="",
+):
+    fields = dict(
+        source=source,
+        source_admin_id=source_admin_id,
+        source_message_id=source_message_id,
+        source_chat_id=source_chat_id,
+        group_message_link=group_message_link,
+        raw_text=raw_text,
+        confidence=confidence,
+    )
+    ids, lines = [], []
+    has_series = False
+    prior_rows = (
+        await storage.events_from_schedule_message(source_chat_id, source_message_id)
+        if (source_chat_id and source_message_id)
+        else []
+    )
+    for ev in events:
+        recurring = ev.recurrence != "none"
+        cancel = ev.action == "cancel" or ev.is_cancelled
         target = None
-        if rec == "none":
+        prior = [
+            r
+            for r in prior_rows
+            if r["recurrence"] == ev.recurrence and _norm_title(r["title"]) == _norm_title(ev.title)
+        ]
+        if (
+            ev.action == "upsert"
+            and len(prior) == 1
+            and sum(1 for e in events if _norm_title(e.title) == _norm_title(ev.title)) == 1
+        ):
+            target = prior[0]
+        elif ev.action == "move" or cancel:
+            target = await _find_edit_target(storage, ev, reply_text)
+        elif recurring:
+            matches = [
+                r
+                for r in await storage.list_schedule_recurrence_templates()
+                if r["title"].strip().casefold() == ev.title.strip().casefold()
+                and r["recurrence"] == ev.recurrence
+                and (not r["recurrence_until"] or r["recurrence_until"] >= ev.starts_at.date())
+                and (ev.recurrence != "weekly" or r["recurrence_dow"] == ev.starts_at.weekday())
+            ]
+            if len(matches) > 1:
+                raise ScheduleConflict(
+                    "Нашёл несколько серий с этим названием. Уточните прежний день и время."
+                )
+            target = next(iter(matches), None)
+        elif ev.action == "upsert" and not cancel:
+            day_events = await _load_day_events(storage, ev.starts_at)
+            same_name = [r for r in day_events if r["title"].casefold() == ev.title.casefold()]
             target = pick_supersede_target(
-                existing,
-                starts_at=ev.starts_at,
-                title=ev.title,
-                content_type=ev.content_type,
+                same_name, starts_at=ev.starts_at, title=ev.title, content_type=ev.content_type
             )
+
+        if (cancel or ev.action == "move") and not target:
+            raise ScheduleConflict(f"Не нашёл исходную встречу «{ev.title}». Уточните старый день и время.")
         if target:
-            old_starts = target.get("starts_at")
-            updated = await user_storage.update_club_schedule_event(
-                int(target["id"]),
+            eid = int(target["id"])
+            if recurring:
+                await storage.revise_template(target, ev, cancel=cancel)
+            elif cancel:
+                if not await storage.cancel_club_schedule_event(eid):
+                    raise RuntimeError("cancel failed")
+            elif target["starts_at"] != ev.starts_at or (ev.ends_at and ev.ends_at != target.get("ends_at")):
+                duration = (
+                    target["ends_at"] - target["starts_at"] if target.get("ends_at") else None
+                )
+                if not await storage.update_club_schedule_event(
+                    eid,
+                    starts_at=ev.starts_at,
+                    ends_at=ev.ends_at or (ev.starts_at + duration if duration else None),
+                    title=target["title"],
+                    content_type=target["content_type"],
+                    **fields,
+                ):
+                    raise RuntimeError("schedule update failed")
+        else:
+            eid = await storage.insert_club_schedule_event(
                 starts_at=ev.starts_at,
                 ends_at=ev.ends_at,
                 title=ev.title,
                 content_type=ev.content_type,
-                source=source,
-                source_message_id=source_message_id,
-                source_chat_id=source_chat_id,
-                source_admin_id=source_admin_id,
-                group_message_link=group_message_link,
-                raw_text=raw_text,
-                confidence=confidence,
+                recurrence=ev.recurrence,
+                recurrence_dow=ev.recurrence_dow,
+                **fields,
             )
-            if not updated:
-                target = None
-            else:
-                eid = int(updated["id"])
-                ids.append(eid)
-                lines.append(
-                    f"обновлено: {_fmt_dt_msk(old_starts)} → "
-                    f"{_fmt_dt_msk(ev.starts_at)} — "
-                    f"{_type_label(ev.content_type)}: {ev.title}"
-                )
-                await user_storage.log_interaction(
-                    user_id=int(source_admin_id or 0) or 1,
-                    event_category="schedule",
-                    event_type="schedule_event_updated",
-                    data={
-                        "event_id": eid,
-                        "source": source,
-                        "confidence": confidence,
-                        "old_starts_at": _fmt_dt_msk(old_starts),
-                        "new_starts_at": _fmt_dt_msk(ev.starts_at),
-                    },
-                    source="schedule_extract",
-                    outcome="success",
-                )
-                continue
-
-        eid = await user_storage.insert_club_schedule_event(
-            starts_at=ev.starts_at,
-            ends_at=ev.ends_at,
-            title=ev.title,
-            content_type=ev.content_type,
-            source=source,
-            source_message_id=source_message_id,
-            source_chat_id=source_chat_id,
-            source_admin_id=source_admin_id,
-            group_message_link=group_message_link,
-            raw_text=raw_text,
-            confidence=confidence,
-            recurrence=rec,
-            recurrence_dow=getattr(ev, "recurrence_dow", None),
-        )
-        if eid:
-            ids.append(eid)
-            rec_s = f" [{rec}]" if rec != "none" else ""
-            lines.append(
-                f"{_fmt_dt_msk(ev.starts_at)} — {_type_label(ev.content_type)}: "
-                f"{ev.title}{rec_s}"
-            )
-            await user_storage.log_interaction(
-                user_id=int(source_admin_id or 0) or 1,
+            if not eid:
+                raise RuntimeError("schedule insert failed")
+        ids.append(eid)
+        has_series |= recurring
+        verb = "отмена" if cancel else "обновлено" if target else "добавлено"
+        scope = {"weekly": "еженедельно", "daily": "ежедневно"}.get(ev.recurrence, "одна встреча")
+        title = target["title"] if target else ev.title
+        lines.append(f"{verb} ({scope}): {_fmt_dt_msk(ev.starts_at)} — {title}")
+        if source_admin_id:
+            await storage.log_interaction(
+                user_id=source_admin_id,
                 event_category="schedule",
-                event_type="schedule_event_created",
-                data={
-                    "event_id": eid,
-                    "source": source,
-                    "confidence": confidence,
-                    "recurrence": rec,
-                },
+                event_type="schedule_event_updated" if target else "schedule_event_created",
+                data={"event_id": eid, "source": source, "action": ev.action},
                 source="schedule_extract",
                 outcome="success",
             )
+    if has_series:
+        from bot.services.club_schedule_ops import _EXPAND_DAYS
 
-    summary = "\n".join(lines) if lines else ""
-    # сразу разложить повторы на горизонт
-    if any(
-        (getattr(ev, "recurrence", "none") or "none") != "none"
-        for ev in events
-        if not (ev.action == "cancel" or ev.is_cancelled)
-    ):
-        try:
-            from bot.services.club_schedule_ops import expand_recurrence_templates
-
-            await expand_recurrence_templates(user_storage)
-        except Exception as e:
-            logger.warning("expand after apply: %s", e)
-    return ScheduleApplyResult(
-        applied=bool(lines),
-        summary=summary,
-        event_ids=ids,
-    )
+        await storage.expand_series(through=datetime.now(MSK).date() + timedelta(days=_EXPAND_DAYS))
+    return ScheduleApplyResult(bool(ids), "\n".join(lines), ids)
 
 
 def build_schedule_prompt_addon(events: List[Dict[str, Any]]) -> str:
@@ -263,6 +331,11 @@ def build_schedule_prompt_addon(events: List[Dict[str, Any]]) -> str:
 
 
 async def collapse_duplicate_schedule_events(user_storage) -> int:
+    async with user_storage.schedule_transaction() as tx:
+        return await _collapse_in_transaction(tx)
+
+
+async def _collapse_in_transaction(user_storage) -> int:
     """Снимает старые дубли одного слота, чтобы напоминания видели последний перенос."""
     now = datetime.now(MSK)
     events = await user_storage.list_club_schedule_events(
@@ -425,8 +498,8 @@ async def index_schedule_from_group_message(
     if not text_looks_like_schedule(text):
         return None
 
-    events, confidence = await extract_schedule_events_from_text(
-        llm_client, text, context_label="пост в группе клуба"
+    events, confidence = await _extract_edit(
+        user_storage, llm_client, text, context_label="пост в группе клуба"
     )
     if confidence < MIN_AUTO_CONFIDENCE or not events:
         logger.info(
@@ -462,8 +535,8 @@ async def try_apply_schedule_from_admin_dm(
     if not text_looks_like_schedule(text):
         return None
 
-    events, confidence = await extract_schedule_events_from_text(
-        llm_client, text, context_label="правка расписания в личке"
+    events, confidence = await _extract_edit(
+        user_storage, llm_client, text, context_label="правка расписания в личке"
     )
     if confidence < MIN_AUTO_CONFIDENCE or not events:
         return None
@@ -486,18 +559,21 @@ async def try_apply_schedule_from_admin_topic(
     text: str,
     chat_id: int,
     message_id: int,
+    reply_text: str = "",
 ) -> Optional[ScheduleApplyResult]:
     """Правка расписания нативным текстом в топике админ-группы."""
     body = (text or "").strip()
     if len(body) < 5:
         return None
-    if not schedule_topic_input_eligible(body):
+    if not reply_text and not schedule_topic_input_eligible(body):
         return None
 
-    events, confidence = await extract_schedule_events_from_text(
+    events, confidence = await _extract_edit(
+        user_storage,
         llm_client,
         body,
         context_label="правка в топике расписания админ-группы",
+        reply_text=reply_text,
     )
     if confidence < TOPIC_CORRECTION_MIN_CONFIDENCE or not events:
         logger.info(
@@ -508,7 +584,6 @@ async def try_apply_schedule_from_admin_topic(
         )
         return None
 
-    link = build_telegram_message_link(chat_id, message_id)
     return await apply_extracted_events(
         user_storage,
         events,
@@ -516,8 +591,7 @@ async def try_apply_schedule_from_admin_topic(
         source_admin_id=author_id,
         source_message_id=message_id,
         source_chat_id=chat_id,
-        group_message_link=link,
-        raw_text=body[:4000],
+        raw_text=body[:4000], reply_text=reply_text,
         confidence=confidence,
     )
 
@@ -526,6 +600,8 @@ def schedule_topic_reply_html(result: Optional[ScheduleApplyResult]) -> str:
     if result and result.applied:
         safe_summary = html.escape(result.summary or "")
         return sch_txt.SCHEDULE_TOPIC_APPLIED.format(summary=safe_summary)
+    if result and result.summary:
+        return html.escape(result.summary)
     return sch_txt.SCHEDULE_TOPIC_NOT_UNDERSTOOD
 
 

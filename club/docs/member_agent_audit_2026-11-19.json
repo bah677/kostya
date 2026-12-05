@@ -1,0 +1,294 @@
+{
+  "window_start": "2026-10-20T15:35:00+00:00",
+  "window_end": "2026-11-19T15:35:00+00:00",
+  "method": "Member replies inferred from same-user member completion within preceding 3 minutes; 48h response is observational, not attribution. Recent sends have incomplete follow-up.",
+  "private_messages": [
+    {
+      "role": "assistant",
+      "messages": 14414,
+      "people": 792
+    },
+    {
+      "role": "user",
+      "messages": 3573,
+      "people": 690
+    }
+  ],
+  "outreach": [
+    {
+      "event_type": "club_digest_dm_sent",
+      "sent": 806,
+      "people": 184,
+      "followed_by_human_dm_48h": 37,
+      "followed_by_club_group_message_48h": 79
+    },
+    {
+      "event_type": "club_scripture_dm_sent",
+      "sent": 334,
+      "people": 125,
+      "followed_by_human_dm_48h": 32,
+      "followed_by_club_group_message_48h": 108
+    },
+    {
+      "event_type": "proactive_sent",
+      "sent": 53,
+      "people": 40,
+      "followed_by_human_dm_48h": 1,
+      "followed_by_club_group_message_48h": 0
+    }
+  ],
+  "member_replies_inferred": [
+    {
+      "replies": 220,
+      "people": 53,
+      "technical_fallbacks": 83,
+      "mentions_support": 99,
+      "mentions_group": 64
+    }
+  ],
+  "all_fallbacks": [
+    {
+      "messages": 83,
+      "people": 37
+    }
+  ],
+  "llm": [
+    {
+      "request_kind": "chat_completion",
+      "calls": 372,
+      "people": 141,
+      "total_tokens": 11140162,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "300"
+    },
+    {
+      "request_kind": "churn_compose",
+      "calls": 212,
+      "people": 75,
+      "total_tokens": 1059183,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "824"
+    },
+    {
+      "request_kind": "club_digest_base",
+      "calls": 22,
+      "people": 1,
+      "total_tokens": 575420,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "2761"
+    },
+    {
+      "request_kind": "club_digest_personalize",
+      "calls": 947,
+      "people": 197,
+      "total_tokens": 2173996,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": null
+    },
+    {
+      "request_kind": "club_engagement_report_insights",
+      "calls": 22,
+      "people": 1,
+      "total_tokens": 56075,
+      "explicitly_truncated": 14,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "618"
+    },
+    {
+      "request_kind": "club_outreach_policy",
+      "calls": 1304,
+      "people": 207,
+      "total_tokens": 713025,
+      "explicitly_truncated": 406,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "116"
+    },
+    {
+      "request_kind": "club_scripture_base",
+      "calls": 158,
+      "people": 1,
+      "total_tokens": 3176632,
+      "explicitly_truncated": 147,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "380"
+    },
+    {
+      "request_kind": "club_scripture_personalize",
+      "calls": 342,
+      "people": 127,
+      "total_tokens": 545589,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": null
+    },
+    {
+      "request_kind": "club_topic_assist_answer",
+      "calls": 47,
+      "people": 22,
+      "total_tokens": 159570,
+      "explicitly_truncated": 3,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "206"
+    },
+    {
+      "request_kind": "club_topic_assist_classify",
+      "calls": 1153,
+      "people": 1,
+      "total_tokens": 1152772,
+      "explicitly_truncated": 2,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "57"
+    },
+    {
+      "request_kind": "member_agent_verifier",
+      "calls": 950,
+      "people": 201,
+      "total_tokens": 5400163,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 532,
+      "avg_reasoning_tokens": "625"
+    },
+    {
+      "request_kind": "member_chat_completion",
+      "calls": 477,
+      "people": 53,
+      "total_tokens": 17013940,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "476"
+    },
+    {
+      "request_kind": "member_goals_extract",
+      "calls": 258,
+      "people": 53,
+      "total_tokens": 300636,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "124"
+    },
+    {
+      "request_kind": "proactive_compose",
+      "calls": 588,
+      "people": 58,
+      "total_tokens": 2518324,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "777"
+    },
+    {
+      "request_kind": "proactive_planner",
+      "calls": 882,
+      "people": 117,
+      "total_tokens": 1819749,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 798,
+      "avg_reasoning_tokens": "559"
+    },
+    {
+      "request_kind": "rag_search_planner",
+      "calls": 1199,
+      "people": 347,
+      "total_tokens": 1865123,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "288"
+    },
+    {
+      "request_kind": "renewal_compose",
+      "calls": 819,
+      "people": 177,
+      "total_tokens": 4297004,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "814"
+    },
+    {
+      "request_kind": "stuck_dialog_analyzer",
+      "calls": 207,
+      "people": 102,
+      "total_tokens": 414311,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "435"
+    },
+    {
+      "request_kind": "stuck_dialog_compose",
+      "calls": 200,
+      "people": 99,
+      "total_tokens": 3496190,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "895"
+    },
+    {
+      "request_kind": "stuck_dialog_rag_planner",
+      "calls": 200,
+      "people": 99,
+      "total_tokens": 469097,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "319"
+    },
+    {
+      "request_kind": "support_ticket_draft",
+      "calls": 29,
+      "people": 17,
+      "total_tokens": 118006,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "828"
+    },
+    {
+      "request_kind": "vision_chat_completion",
+      "calls": 2,
+      "people": 2,
+      "total_tokens": 62725,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": "0"
+    },
+    {
+      "request_kind": "whisper_transcription",
+      "calls": 18,
+      "people": 6,
+      "total_tokens": 0,
+      "explicitly_truncated": 0,
+      "at_known_output_budget": 0,
+      "avg_reasoning_tokens": null
+    }
+  ],
+  "support": [
+    {
+      "status": "closed",
+      "tickets": 9,
+      "replied": 9
+    },
+    {
+      "status": "open",
+      "tickets": 15,
+      "replied": 0
+    }
+  ],
+  "founder_scripture": [
+    {
+      "created_at": "2026-10-31 09:05:00.109563+00:00",
+      "meta": "{\"slot_hour\": 12}"
+    },
+    {
+      "created_at": "2026-11-03 09:10:39.665721+00:00",
+      "meta": "{\"slot_hour\": 12}"
+    },
+    {
+      "created_at": "2026-11-06 09:02:38.877010+00:00",
+      "meta": "{\"slot_hour\": 12}"
+    },
+    {
+      "created_at": "2026-11-17 09:09:37.735553+00:00",
+      "meta": "{\"slot_hour\": 12}"
+    }
+  ]
+}

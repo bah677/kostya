@@ -152,23 +152,20 @@ async def _elevenlabs_mp3(
             headers=headers,
             json=payload,
         ) as resp:
+            if 200 <= resp.status < 300:
+                from bot.services.llm_usage_tracker import log_elevenlabs_tts
+
+                await log_elevenlabs_tts(
+                    model_id=model_id, chars=len(body), voice_id=vid, request_kind="tts",
+                    request_id=resp.headers.get("request-id"),
+                    metadata={"credits": resp.headers.get("character-cost")},
+                )
             raw = await resp.read()
             if resp.status >= 400:
                 err = raw.decode("utf-8", errors="replace")[:400]
                 raise RuntimeError(f"ElevenLabs HTTP {resp.status}: {err}")
             if not raw:
                 raise RuntimeError("ElevenLabs empty body")
-            try:
-                from bot.services.llm_usage_tracker import log_elevenlabs_tts
-
-                await log_elevenlabs_tts(
-                    model_id=model_id,
-                    chars=len(body),
-                    voice_id=vid,
-                    request_kind="tts",
-                )
-            except Exception:
-                pass
             return raw
 
 
@@ -237,6 +234,14 @@ async def _elevenlabs_mp3_with_timings(
             headers=headers,
             json=payload,
         ) as resp:
+            if 200 <= resp.status < 300:
+                from bot.services.llm_usage_tracker import log_elevenlabs_tts
+
+                await log_elevenlabs_tts(
+                    model_id=model_id, chars=len(body), voice_id=vid, request_kind="tts_with_timestamps",
+                    request_id=resp.headers.get("request-id"),
+                    metadata={"credits": resp.headers.get("character-cost")},
+                )
             raw = await resp.read()
             if resp.status >= 400:
                 err = raw.decode("utf-8", errors="replace")[:400]
@@ -261,17 +266,6 @@ async def _elevenlabs_mp3_with_timings(
     mp3 = base64.b64decode(b64)
     alignment = data.get("normalized_alignment") or data.get("alignment") or {}
     timings = _words_from_char_alignment(alignment)
-    try:
-        from bot.services.llm_usage_tracker import log_elevenlabs_tts
-
-        await log_elevenlabs_tts(
-            model_id=model_id,
-            chars=len(body),
-            voice_id=vid,
-            request_kind="tts_with_timestamps",
-        )
-    except Exception:
-        pass
     return mp3, timings
 
 

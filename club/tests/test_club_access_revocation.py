@@ -137,3 +137,16 @@ def test_kick_failure_reported():
     assert d.outcome is RevokeOutcome.FAILED
     # журнал не трогаем, раз человек остался в чате
     st.record_club_member_exclusion.assert_not_awaited()
+
+
+def test_telegram_admin_is_not_kicked_even_if_not_application_admin(monkeypatch):
+    import bot.club_access.revocation as module
+    from types import SimpleNamespace
+    from tests.conftest import patch_frozen_config
+    patch_frozen_config(monkeypatch, module, CLUB_GROUP_ID=-100123)
+    revoker, storage, bot = _revoker()
+    bot.get_chat_member.return_value = SimpleNamespace(status='administrator')
+    result = _run(revoker.revoke(123, reason=REASON_AUDIT, source=SOURCE_AUDIT))
+    assert result.outcome is RevokeOutcome.SKIPPED_ADMIN
+    bot.ban_chat_member.assert_not_awaited()
+    storage.record_club_member_exclusion.assert_not_awaited()

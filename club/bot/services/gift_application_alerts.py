@@ -212,12 +212,12 @@ async def _latest_gift_mailing_block_rate(
                    COALESCE(sent_count, 0)::int AS sent_count,
                    COALESCE(blocked_count, 0)::int AS blocked_count,
                    COALESCE(failed_count, 0)::int AS failed_count,
-                   finished_at, updated_at
+                   updated_at
             FROM mailing_campaigns
             WHERE name LIKE 'gift-2026-09%'
               AND status = 'completed'
               AND COALESCE(sent_count, 0) > 0
-            ORDER BY COALESCE(finished_at, updated_at) DESC NULLS LAST, id DESC
+            ORDER BY updated_at DESC NULLS LAST, id DESC
             LIMIT 1
             """
         )

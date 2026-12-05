@@ -20,6 +20,7 @@ from openai_client.member_agent_verifier import extract_allowed_links_from_conte
 from bot.services.agent_datetime_context import prepend_datetime_context
 from openai_client.rag_search_planner import retrieve_for_user_message
 from openai_client.member_agents_client import MEMBER_RAG_SETTINGS
+from openai_client.club_chat import completion_route
 from storage.db.llm_token_normalize import extract_token_counts_and_extras
 
 if TYPE_CHECKING:
@@ -31,12 +32,14 @@ CHAT_MODEL = "deepseek-v4-flash"
 MSK = ZoneInfo("Europe/Moscow")
 
 
-async def _log_llm(user_storage, user_id: int, kind: str, usage) -> None:
+async def _log_llm(user_storage, user_id: int, kind: str, response) -> None:
+    provider, model = completion_route(response, CHAT_MODEL)
+    usage = getattr(response, "usage", None)
     request_id = str(uuid.uuid4())
     await user_storage.log_llm_completion_usage(
         user_id=user_id,
-        provider="deepseek",
-        model=CHAT_MODEL,
+        provider=provider,
+        model=model,
         usage=usage,
         request_kind=kind,
         request_id=request_id,
@@ -45,15 +48,15 @@ async def _log_llm(user_storage, user_id: int, kind: str, usage) -> None:
     await user_storage.log_interaction(
         user_id=user_id,
         event_category="llm",
-        event_type=f"deepseek_{CHAT_MODEL}_{kind}",
+        event_type=f"{provider}_{model}_{kind}",
         data={
             "request_id": request_id,
-            "model": CHAT_MODEL,
+            "model": model,
             "prompt_tokens": pt,
             "completion_tokens": ct,
             "total_tokens": tt,
         },
-        source="deepseek",
+        source=provider,
         outcome="success",
     )
 
@@ -204,7 +207,7 @@ async def generate_renewal_outreach_html(
             temperature=0.65,
             max_tokens=1200,
         )
-        await _log_llm(user_storage, user_id, "renewal_compose", resp.usage)
+        await _log_llm(user_storage, user_id, "renewal_compose", resp)
         return resp.choices[0].message.content
 
     if not config.MEMBER_AGENT_VERIFIER_ENABLED:

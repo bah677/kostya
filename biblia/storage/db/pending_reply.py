@@ -55,6 +55,13 @@ class PendingReplyMixin:
             logger.error("fetch_pending_replies: %s", e)
             return []
 
+    async def fail_pending_reply(self, row_id: int, *, error: str) -> None:
+        async with self.get_connection() as conn:
+            await conn.execute(
+                "UPDATE pending_reply SET status='failed', failed_at=NOW(), updated_at=NOW(), last_error=$2 WHERE id=$1",
+                int(row_id), error[:500],
+            )
+
     async def mark_pending_reply_done(self, row_id: int) -> None:
         try:
             async with self.get_connection() as conn:

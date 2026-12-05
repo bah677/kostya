@@ -6,6 +6,8 @@ import asyncio
 import logging
 from typing import List, Optional
 
+from ai_cost_events import record_speech
+
 import aiohttp
 
 from bot.services.prayer_ssml import prepare_prayer_for_engine
@@ -117,6 +119,8 @@ class ElevenLabsTTS:
                 async with session.post(
                     url, params=params, headers=headers, json=payload
                 ) as resp:
+                    if 200 <= resp.status < 300:
+                        record_speech("elevenlabs", mid, len(body), resp.headers)
                     raw = await resp.read()
                     if resp.status >= 400:
                         err = raw.decode("utf-8", errors="replace")[:500]

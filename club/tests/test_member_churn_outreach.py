@@ -20,10 +20,11 @@ def _churn_block(slug: str, days: int) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_churn_plus_18_always_template(fake_storage, monkeypatch):
-    """Опрос +18 — только шаблон, LLM не вызывается."""
+async def test_disabled_churn_plus_18_keeps_callback_without_sending(fake_storage, monkeypatch):
+    """Старые кнопки опроса сохраняются после отключения сообщения +18."""
     patch_frozen_config(monkeypatch, churn_mod, MEMBER_CHURN_AI_ENABLED=True)
-    block = _churn_block("churn_plus_18d", 18)
+    block = next(b for b in sub_txt.CHURN_MESSAGES_LEGACY_DISABLED if b["slug"] == "churn_plus_18d")
+    assert all(b["slug"] != block["slug"] for b in sub_txt.CHURN_MESSAGES)
     expected = sub_txt.personalize_html(block["text"], "Анна")
 
     llm = MagicMock()
@@ -38,7 +39,9 @@ async def test_churn_plus_18_always_template(fake_storage, monkeypatch):
         churn_block=block,
     )
     assert body == expected
-    assert "1." in body and "6." in body
+    assert body == ""
+    assert block["keyboard"] == "churn18_survey"
+    llm.chat.completions.create.assert_not_awaited()
 
 
 @pytest.mark.asyncio

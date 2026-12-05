@@ -8,7 +8,7 @@ import logging
 
 from aiogram import Dispatcher
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError
 from aiogram.types import InlineKeyboardMarkup, Message
 
 from bot.features.messaging import MessagingFeature
@@ -101,7 +101,10 @@ class ScriptureMessagingFeature(MessagingFeature):
                 keyboard is not None,
                 donation_variant,
             )
+            await self._maybe_clear_mass_failure()
             return True
+        except TelegramForbiddenError:
+            raise
         except Exception as e:
             logger.error("❌ Не удалось отправить ответ: %s", e)
             return False

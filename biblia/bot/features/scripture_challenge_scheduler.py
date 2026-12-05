@@ -5,6 +5,8 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
+from aiogram.exceptions import TelegramForbiddenError
+
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -69,6 +71,8 @@ class ScriptureChallengeSchedulerFeature(BaseFeature):
         for ch in due:
             try:
                 await self.challenge_feature.send_daily_passage(ch)
+            except TelegramForbiddenError:
+                await self._handle_blocked_user(ch)
             except Exception as e:
                 logger.error(
                     "[%s] daily delivery challenge=%s: %s", self.name, ch.get("id"), e
@@ -80,7 +84,17 @@ class ScriptureChallengeSchedulerFeature(BaseFeature):
         for ch in due:
             try:
                 await self.challenge_feature.run_weekly_review(ch)
+            except TelegramForbiddenError:
+                await self._handle_blocked_user(ch)
             except Exception as e:
                 logger.error(
                     "[%s] weekly review challenge=%s: %s", self.name, ch.get("id"), e
                 )
+
+    async def _handle_blocked_user(self, challenge) -> None:
+        # Keep the plan intact: inbound activity reactivates the user, and the
+        # due query will resume delivery. Never generate again while blocked.
+        if not await self.user_storage.deactivate_user(challenge["user_id"]):
+            raise RuntimeError("Failed to persist blocked challenge recipient")
+        logger.info("[%s] delivery suspended for blocked challenge=%s",
+                    self.name, challenge["id"])

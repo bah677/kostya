@@ -1,0 +1,82 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: S,Montserrat,100,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 2,0:00:00.03,0:00:01.53,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Закрой глаза
+Dialogue: 2,0:00:01.53,0:00:02.87,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и давай вместе
+Dialogue: 2,0:00:02.87,0:00:04.55,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}помолимся.
+Dialogue: 2,0:00:04.55,0:00:06.65,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Небесный Отец,
+Dialogue: 2,0:00:06.71,0:00:07.99,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}я прихожу к Тебе
+Dialogue: 2,0:00:07.99,0:00:09.45,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}с сердцем,
+Dialogue: 2,0:00:09.45,0:00:10.79,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}в котором есть
+Dialogue: 2,0:00:10.79,0:00:11.68,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и {\1c&H9BCDF6&}боль,{\1c&HFAF7F1&}
+Dialogue: 2,0:00:11.68,0:00:13.86,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и желание {\1c&H9BCDF6&}мира.{\1c&HFAF7F1&}
+Dialogue: 2,0:00:14.33,0:00:15.58,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Ты знаешь всё,
+Dialogue: 2,0:00:15.58,0:00:16.68,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}что было сказано
+Dialogue: 2,0:00:16.68,0:00:18.04,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и сделано,
+Dialogue: 2,0:00:18.04,0:00:19.64,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и знаешь, как трудно
+Dialogue: 2,0:00:19.64,0:00:20.45,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}мне бывает
+Dialogue: 2,0:00:20.45,0:00:22.44,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}отпустить {\1c&H9BCDF6&}обиду.{\1c&HFAF7F1&}
+Dialogue: 2,0:00:23.10,0:00:24.46,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Спасибо,
+Dialogue: 2,0:00:24.46,0:00:25.88,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}что Ты\Nне оставляешь
+Dialogue: 2,0:00:25.88,0:00:27.67,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}меня одного
+Dialogue: 2,0:00:27.67,0:00:29.81,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}в этих чувствах.
+Dialogue: 2,0:00:30.12,0:00:31.70,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Я признаю,
+Dialogue: 2,0:00:31.70,0:00:33.40,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}что своими силами
+Dialogue: 2,0:00:33.40,0:00:35.29,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}мне не справиться,
+Dialogue: 2,0:00:35.29,0:00:37.24,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и прошу Тебя:
+Dialogue: 2,0:00:37.55,0:00:38.54,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}дай мне силу
+Dialogue: 2,0:00:38.54,0:00:40.06,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}{\1c&H9BCDF6&}простить{\1c&HFAF7F1&} так,
+Dialogue: 2,0:00:40.06,0:00:42.57,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}как Ты\Nпрощаешь меня.
+Dialogue: 2,0:00:43.04,0:00:44.21,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Научи меня видеть
+Dialogue: 2,0:00:44.21,0:00:46.15,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}{\1c&H9BCDF6&}человека{\1c&HFAF7F1&} за болью
+Dialogue: 2,0:00:46.15,0:00:48.22,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и не держать зла.
+Dialogue: 2,0:00:48.69,0:00:49.32,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Господи,
+Dialogue: 2,0:00:49.32,0:00:50.29,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}восстанови {\1c&H9BCDF6&}мир{\1c&HFAF7F1&}
+Dialogue: 2,0:00:50.29,0:00:52.32,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}в моём сердце.
+Dialogue: 2,0:00:52.63,0:00:54.09,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Удали горечь,
+Dialogue: 2,0:00:54.09,0:00:55.83,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}исцели раны
+Dialogue: 2,0:00:56.00,0:00:57.37,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и помоги мне\Nсделать
+Dialogue: 2,0:00:57.37,0:00:58.28,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}{\1c&H9BCDF6&}первый{\1c&HFAF7F1&} шаг
+Dialogue: 2,0:00:58.28,0:00:59.84,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}к примирению,
+Dialogue: 2,0:00:59.84,0:01:01.88,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}где это возможно.
+Dialogue: 2,0:01:02.54,0:01:04.63,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Пусть Твоя {\1c&H9BCDF6&}любовь{\1c&HFAF7F1&}
+Dialogue: 2,0:01:04.69,0:01:06.41,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}направляет\Nмои слова
+Dialogue: 2,0:01:06.41,0:01:08.26,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и поступки.
+Dialogue: 2,0:01:08.43,0:01:10.42,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Ведь Ты учишь:
+Dialogue: 2,0:01:10.42,0:01:12.21,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}«Будьте\Nдруг ко другу
+Dialogue: 2,0:01:12.21,0:01:13.44,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}{\1c&H9BCDF6&}добры,{\1c&HFAF7F1&}
+Dialogue: 2,0:01:13.44,0:01:15.25,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}сострадательны,
+Dialogue: 2,0:01:15.25,0:01:17.64,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}прощайте\Nдруг друга,
+Dialogue: 2,0:01:17.64,0:01:18.39,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}как и Бог
+Dialogue: 2,0:01:18.39,0:01:19.12,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}во Христе
+Dialogue: 2,0:01:19.12,0:01:21.13,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}простил вас».
+Dialogue: 2,0:01:21.79,0:01:22.99,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Я доверяю Тебе
+Dialogue: 2,0:01:22.99,0:01:24.08,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}эту ситуацию
+Dialogue: 2,0:01:24.08,0:01:25.57,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и верю,
+Dialogue: 2,0:01:25.74,0:01:26.79,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}что Ты можешь
+Dialogue: 2,0:01:26.79,0:01:28.44,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}изменить и меня,
+Dialogue: 2,0:01:28.44,0:01:30.52,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}и обстоятельства.
+Dialogue: 2,0:01:31.19,0:01:32.43,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Пусть Твой {\1c&H9BCDF6&}мир,{\1c&HFAF7F1&}
+Dialogue: 2,0:01:32.43,0:01:33.52,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}который превыше
+Dialogue: 2,0:01:33.52,0:01:35.22,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}всякого ума,
+Dialogue: 2,0:01:35.22,0:01:37.82,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}сохранит\Nмоё {\1c&H9BCDF6&}сердце.{\1c&HFAF7F1&}
+Dialogue: 2,0:01:38.29,0:01:38.96,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Во имя
+Dialogue: 2,0:01:38.96,0:01:40.64,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Иисуса Христа,
+Dialogue: 2,0:01:40.64,0:01:41.83,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}{\1c&H9BCDF6&}Аминь.{\1c&HFAF7F1&}
+Dialogue: 2,0:01:42.07,0:01:43.22,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}Если эта молитва
+Dialogue: 2,0:01:43.22,0:01:44.41,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}про тебя
+Dialogue: 2,0:01:44.41,0:01:46.12,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}напиши «Аминь»
+Dialogue: 2,0:01:46.12,0:01:47.90,S,,0,0,0,,{\an5\pos(520,1440)\fnMontserrat SemiBold\fs96\1c&HFAF7F1&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(85,75)}в комментариях.
+Dialogue: 1,0:00:00.00,0:01:49.88,S,,0,0,0,,{\an7\pos(220,263)\p1\bord0\shad0\1c&H201917&\1a&H54&}m 24 0 l 578 0 b 591 0 602 11 602 24 l 602 100 b 602 113 591 124 578 124 l 24 124 b 11 124 0 113 0 100 l 0 24 b 0 11 11 0 24 0
+Dialogue: 2,0:00:00.00,0:01:49.88,S,,0,0,0,,{\an5\pos(520,312)\fnCormorant\b1\fs110\1c&HFAF7F1&\bord0\shad0}Сила простить
+Dialogue: 2,0:01:10.25,0:01:20.80,S,,0,0,0,,{\an5\pos(520,1300)\fnMontserrat SemiBold\fs39\fsp3\1c&H9BCDF6&\bord1.2\3c&H202023&\3a&H72&\shad2.5\4c&H101014&\4a&H48&\blur0.35\fad(250,220)}К ЕФЕСЯНАМ 4:32

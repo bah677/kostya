@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 
 from bot.services.llm_call_logger import logged_deepseek_chat
 from bot.services.llm_request_kinds import CLUB_OUTREACH_POLICY
+from bot.services.member_outreach_context import aware_msk, format_dated_history
+from bot.followup_segments import texts_indicate_sensitive
 from bot.texts.prompts.club_outreach_policy import OUTREACH_POLICY_SYSTEM
 from config import config
 
@@ -21,7 +23,7 @@ MSK = ZoneInfo("Europe/Moscow")
 _EXPLICIT_REFUSAL = re.compile(
     r"(?i)(?:^|\s)(?:стоп|хватит|не\s+пиш(?:и|ите)|отстан(?:ь|ьте)|"
     r"не\s+мешай|не\s+надо\s+рассыл|отпис|не\s+интерес).*(?:$|\s|!|\.)"
-    r"|(?:не\s+присылай|задолбал|спам)"
+    r"|(?:не\s+присылай|задолбал|спам)|^\s*стоп[.!?\s]*$"
 )
 
 
@@ -70,8 +72,15 @@ async def decide_club_outreach(
             return OutreachDecision(False, "not_in_pilot")
 
     is_admin = await user_storage.is_telegram_admin_id(user_id)
+    editorial = kind in ("digest", "scripture", "proactive")
+    if is_admin and kind in ("digest", "scripture", "proactive", "first_week"):
+        return OutreachDecision(False, "admin_no_unsolicited_dm")
     if not is_admin and not await user_storage.user_has_active_license(user_id):
         return OutreachDecision(False, "no_active_license")
+
+    user = await user_storage.get_user(user_id)
+    if not user or user.get("is_active") is False or user.get("bot_blocked_at") or user.get("is_banned"):
+        return OutreachDecision(False, "unreachable_user")
 
     state = await user_storage.get_outreach_state(user_id) or {}
     paused = state.get("outreach_paused_until")
@@ -105,7 +114,12 @@ async def decide_club_outreach(
             if step < 3:
                 return OutreachDecision(False, "first_week_before_air")
 
-    recent = await user_storage.user_recent_private_messages(user_id, limit=15)
+    # Read user messages independently: daily bot output used to hide refusals.
+    try:
+        recent = await user_storage.get_member_outreach_history(user_id)
+    except Exception:
+        logger.exception("outreach history unavailable uid=%s", user_id)
+        return OutreachDecision(False, "history_unavailable")
     user_blob = _recent_user_texts(recent)
     for line in user_blob.split("\n---\n"):
         if _explicit_refusal(line):
@@ -114,6 +128,21 @@ async def decide_club_outreach(
                 user_id, until, bump_complaint=True
             )
             return OutreachDecision(False, "explicit_refusal")
+
+    if texts_indicate_sensitive([user_blob]):
+        return OutreachDecision(False, "sensitive_context")
+
+    if editorial:
+        try:
+            activity = await user_storage.get_member_outreach_activity(user_id)
+        except Exception:
+            logger.exception("outreach activity unavailable uid=%s", user_id)
+            return OutreachDecision(False, "activity_unavailable")
+        if int(activity.get("unanswered") or 0) >= 2:
+            return OutreachDecision(False, "two_unanswered_in_14d")
+        last_sent = aware_msk(activity.get("last_sent_at"))
+        if last_sent and datetime.now(MSK) - last_sent < timedelta(hours=48):
+            return OutreachDecision(False, "editorial_cooldown_48h")
 
     profile = await user_storage.get_member_profile(user_id)
     suppression = int(state.get("suppression_level") or 0)
@@ -130,8 +159,8 @@ async def decide_club_outreach(
         return OutreachDecision(True, "air_allow")
 
     key = (api_key or config.DEEPSEEK_API_KEY or "").strip()
-    if not key:
-        return OutreachDecision(True, "no_llm_policy_default_allow")
+    if not (key or config.OPENAI_API_KEY):
+        return OutreachDecision(False, "no_llm_policy")
 
     user_block = (
         f"Тип рассылки: {kind}\n"
@@ -140,7 +169,8 @@ async def decide_club_outreach(
         f"Suppression level: {suppression}\n"
         f"Последняя активность в группе: {profile.get('last_group_activity_at') if profile else '—'}\n"
         f"Последняя активность в личке: {profile.get('last_dm_at') if profile else '—'}\n\n"
-        f"Недавние реплики пользователя в личке:\n{user_blob or '(нет)'}"
+        f"Недавние слова участника:\n{format_dated_history(recent, users_only=True)}\n\n"
+        f"Недавние реплики и исходящие (с датами):\n{format_dated_history(recent)}"
     )
     raw, _ = await logged_deepseek_chat(
         user_storage,
@@ -151,14 +181,17 @@ async def decide_club_outreach(
         user=user_block,
         temperature=0.2,
         max_tokens=200,
+        thinking="disabled",
         timeout_sec=45.0,
     )
     if not raw:
-        return OutreachDecision(True, "policy_llm_fallback_allow")
+        return OutreachDecision(False, "policy_unavailable")
 
     try:
         data = json.loads(raw.strip().strip("`").replace("```json", "").replace("```", ""))
-        allow = bool(data.get("allow", True))
+        if not isinstance(data, dict) or type(data.get("allow")) is not bool:
+            return OutreachDecision(False, "policy_invalid_allow")
+        allow = data["allow"]
         reason = str(data.get("reason") or "")
         if not allow and data.get("pause_days"):
             days = min(60, max(1, int(data["pause_days"])))
@@ -172,7 +205,7 @@ async def decide_club_outreach(
         logger.debug("policy json parse uid=%s: %s raw=%s", user_id, e, raw[:200])
         if _explicit_refusal(raw):
             return OutreachDecision(False, "policy_text_refusal")
-        return OutreachDecision(True, "policy_parse_fallback")
+        return OutreachDecision(False, "policy_parse_failed")
 
 
 def _scripture_holdout(user_id: int) -> bool:

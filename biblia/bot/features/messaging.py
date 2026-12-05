@@ -2,15 +2,17 @@
 import asyncio
 import html
 import logging
+import re
 import time
 from collections import Counter, deque
 from typing import Deque, List, Optional, Tuple
 
 from aiogram import Dispatcher
+from aiogram.exceptions import TelegramForbiddenError
 from aiogram.enums import ChatType, ParseMode
 from aiogram.fsm.context import FSMContext
 from aiogram.types import Message
-from aiogram.utils.chat_action import ChatActionSender
+from bot.utils.chat_action import SafeChatActionSender as ChatActionSender
 
 from bot.features.base import BaseFeature
 from bot.features.background_jobs import (
@@ -233,10 +235,11 @@ class MessagingFeature(BaseFeature):
         deepseek_reasons: List[str] = []
         deepseek_failed = False
         via_openai = False
+        skip_deepseek = False
 
         for attempt, step in enumerate(_RETRY_STEPS, start=1):
             use_no_thinking = bool(step.get("thinking") == "disabled")
-            use_openai = bool(step.get("prefer_openai"))
+            use_openai = bool(step.get("prefer_openai")) or skip_deepseek
             if use_no_thinking and empty_count < 2:
                 use_openai = True
                 use_no_thinking = False
@@ -293,6 +296,14 @@ class MessagingFeature(BaseFeature):
             if not use_openai:
                 deepseek_failed = True
                 deepseek_reasons.append(last_reason)
+                # Billing/auth failures do not recover after a short delay.
+                error_text = str(last_err or "").lower()
+                auth_failure = "invalid_api_key" in error_text or bool(
+                    re.search(r"error code:\s*(401|403)\b", error_text)
+                )
+                if _is_balance_error(last_reason) or auth_failure:
+                    skip_deepseek = True
+                    continue
 
             if use_openai:
                 break
@@ -492,6 +503,8 @@ class MessagingFeature(BaseFeature):
             logger.info("✅ Agent response sent to user %s", message.from_user.id)
             await self._maybe_clear_mass_failure()
             return True
+        except TelegramForbiddenError:
+            raise
         except Exception as e:
             logger.error("❌ Failed to send response to user: %s", e)
             return False

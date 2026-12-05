@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from typing import Optional, TYPE_CHECKING
 
 from aiogram import Dispatcher, F
 from aiogram.enums import ParseMode
+from aiogram.dispatcher.event.bases import SkipHandler
 from aiogram.filters import Command
 from aiogram.types import Message
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -43,6 +45,7 @@ class ClubScheduleFeature(BaseFeature):
         super().__init__()
         self.user_storage = user_storage
         self.bot = bot
+        self._topic_edits = asyncio.Lock()
         self._llm_client: Optional["AsyncOpenAI"] = None
         self._media_processor: Optional[MediaProcessor] = None
         self._scheduler: Optional[AsyncIOScheduler] = None
@@ -123,21 +126,27 @@ class ClubScheduleFeature(BaseFeature):
             PRIVATE_CHAT_ONLY,
             Command("schedule"),
         )
-        if config.CLUB_GROUP_ID:
-            dp.message.register(
-                self._on_club_group_text,
-                F.chat.id == config.CLUB_GROUP_ID,
-                F.text | F.caption | F.video | F.video_note | F.document,
-            )
-
         gid = config.resolved_admin_group_id()
         topic_id = config.CLUB_SCHEDULE_ADMIN_TOPIC_ID
-        if gid and topic_id > 0:
-            dp.message.register(
-                self._on_schedule_topic_message,
-                F.chat.id == gid,
-                F.message_thread_id == topic_id,
-            )
+        for observer in (dp.message, dp.edited_message):
+            if gid and topic_id > 0:
+                observer.register(
+                    self._on_schedule_topic_message,
+                    F.chat.id == gid,
+                    F.message_thread_id == topic_id,
+                )
+                observer.register(
+                    self._on_general_schedule_edit,
+                    F.chat.id == gid,
+                    (~F.message_thread_id | (F.message_thread_id == 1)),
+                    F.text.regexp(r"(?i)(?:перен[её]с|перенос|отмени|расписани|теперь.{0,60}по )"),
+                )
+            if config.CLUB_GROUP_ID:
+                observer.register(
+                    self._on_club_group_text,
+                    F.chat.id == config.CLUB_GROUP_ID,
+                    F.text | F.caption | F.video | F.video_note | F.document,
+                )
 
     async def _cmd_schedule(self, message: Message) -> None:
         uid = message.from_user.id if message.from_user else 0
@@ -169,15 +178,12 @@ class ClubScheduleFeature(BaseFeature):
             self._capture_group_recording_safe(message),
             name=f"club_air_recording_capture_{message.message_id}",
         )
-        if not self._llm_client:
-            return
-        # Индексация расписания — только текст/подписи
-        if not (message.text or message.caption):
-            return
-        asyncio.create_task(
-            self._index_group_message_safe(message),
-            name=f"club_schedule_index_{message.message_id}",
-        )
+        if message.text or message.caption:
+            asyncio.create_task(
+                self._index_group_message_safe(message),
+                name=f"club_schedule_index_{message.message_id}",
+            )
+        raise SkipHandler
 
     async def _capture_group_recording_safe(self, message: Message) -> None:
         try:
@@ -196,15 +202,32 @@ class ClubScheduleFeature(BaseFeature):
                 exc_info=True,
             )
 
+    async def _on_general_schedule_edit(self, message: Message) -> None:
+        if not message.from_user or not await is_telegram_admin(
+            self.user_storage, message.from_user.id
+        ):
+            raise SkipHandler
+        if not re.search(
+            r"(?i)перен[её]с|перенос|отмени|теперь|добавь|поставь", message.text or ""
+        ):
+            raise SkipHandler
+        text = (message.text or "").casefold()
+        if not re.search(r"расписан|эфир|молитв|встреч|подкаст", text):
+            templates = await self.user_storage.list_schedule_recurrence_templates()
+            if not any(t["title"].casefold() in text for t in templates):
+                raise SkipHandler
+        await self._on_schedule_topic_message(message)
+
     async def _on_schedule_topic_message(self, message: Message) -> None:
-        if not message.from_user or message.from_user.is_bot:
+        if not message.from_user or (
+            message.from_user.is_bot
+            and not (message.sender_chat and message.sender_chat.id == message.chat.id)
+        ):
             return
         if message.text and message.text.strip().startswith("/"):
             return
-        asyncio.create_task(
-            self._handle_topic_correction_safe(message),
-            name=f"club_schedule_topic_{message.message_id}",
-        )
+        async with self._topic_edits:
+            await self._handle_topic_correction_safe(message)
 
     async def _index_group_message_safe(self, message: Message) -> None:
         try:
@@ -237,6 +260,8 @@ class ClubScheduleFeature(BaseFeature):
                 e,
                 exc_info=True,
             )
+
+            await message.reply("Не удалось сохранить правку расписания. Повторите сообщение.")
 
     async def _resolve_topic_text(self, message: Message) -> str:
         body = (message.text or message.caption or "").strip()
@@ -319,15 +344,6 @@ class ClubScheduleFeature(BaseFeature):
                     )
                 return
 
-        if not self._llm_client:
-            await self.bot.send_message(
-                chat_id=message.chat.id,
-                message_thread_id=message.message_thread_id,
-                text="⚠️ Распознавание расписания недоступно (нет LLM).",
-                reply_to_message_id=message.message_id,
-            )
-            return
-
         has_media = bool(
             message.photo
             or message.document
@@ -356,12 +372,15 @@ class ClubScheduleFeature(BaseFeature):
             )
             return
 
-        uid = message.from_user.id
+        uid = 0 if message.sender_chat else message.from_user.id
         result = await try_apply_schedule_from_admin_topic(
             self.user_storage,
             self._llm_client,
             author_id=uid,
             text=text,
+            reply_text=(message.reply_to_message.text or message.reply_to_message.caption or "")
+            if message.reply_to_message
+            else "",
             chat_id=message.chat.id,
             message_id=message.message_id,
         )
